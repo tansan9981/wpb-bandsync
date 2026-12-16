@@ -297,8 +297,16 @@ export default function App() {
   const [authForm, setAuthForm] = useState({ username: '', password: '', confirmPassword: '', displayName: '', year: defaultYearOption, parts: [] });
   const [authError, setAuthError] = useState('');
 
-  const [activeGroup, setActiveGroup] = useState(null);
+const [activeGroup, setActiveGroup] = useState(null);
   const [showTutorial, setShowTutorial] = useState(false);
+  const [weekStart, setWeekStart] = useState(() => {
+    return localStorage.getItem('wpb_bandsync_week_start') || 'sun';
+  });
+
+  const handleChangeWeekStart = (mode) => {
+    setWeekStart(mode);
+    localStorage.setItem('wpb_bandsync_week_start', mode);
+  };
 
   // ブラウザの自動翻訳を完全に無効化
   useEffect(() => {
@@ -481,9 +489,9 @@ export default function App() {
         </div>
       </header>
       
-      <main className="flex-1 w-full max-w-md mx-auto pb-20 relative">
-        {activeTab === 'mySchedule' && <MyScheduleView user={user} setUser={setUser} />}
-        {activeTab === 'groups' && <GroupsView user={user} activeGroup={activeGroup} setActiveGroup={setActiveGroup} />}
+ <main className="flex-1 w-full max-w-md mx-auto pb-20 relative">
+        {activeTab === 'mySchedule' && <MyScheduleView user={user} setUser={setUser} weekStart={weekStart} onChangeWeekStart={handleChangeWeekStart} />}
+        {activeTab === 'groups' && <GroupsView user={user} activeGroup={activeGroup} setActiveGroup={setActiveGroup} weekStart={weekStart} onChangeWeekStart={handleChangeWeekStart} />}
         {activeTab === 'profile' && <ProfileView user={user} setUser={setUser} setShowTutorial={setShowTutorial} handleLogout={handleLogout} />}
         {activeTab === 'admin' && user.username === 'Boss' && <AdminView />}
       </main>
