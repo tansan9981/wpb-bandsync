@@ -511,7 +511,7 @@ const [activeGroup, setActiveGroup] = useState(null);
 }
 
 // --- MyScheduleView ---
-function MyScheduleView({ user, setUser }) {
+function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart }) {
   const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState(null);
   const [mySchedules, setMySchedules] = useState([]);
@@ -921,12 +921,16 @@ function MyScheduleView({ user, setUser }) {
     }
   };
 
-  const renderCalendar = () => {
+const renderCalendar = () => {
     const daysInMonth = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0).getDate();
     const firstDayOfMonth = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1).getDay();
+    const startOffset = weekStart === 'mon' ? (firstDayOfMonth + 6) % 7 : firstDayOfMonth;
+    const dayLabels = weekStart === 'mon'
+      ? ['月', '火', '水', '木', '金', '土', '日']
+      : ['日', '月', '火', '水', '木', '金', '土'];
     const days = [];
     
-    for (let i = 0; i < firstDayOfMonth; i++) days.push(<div key={`e-${i}`} className="p-2"></div>);
+    for (let i = 0; i < startOffset; i++) days.push(<div key={`e-${i}`} className="p-2"></div>);
     for (let i = 1; i <= daysInMonth; i++) {
       const d = new Date(currentDate.getFullYear(), currentDate.getMonth(), i);
       const periods = getPeriodListForDate(d);
@@ -972,13 +976,35 @@ function MyScheduleView({ user, setUser }) {
     }
     return (
       <div className="p-4">
-        <div className="flex items-center justify-between mb-4 bg-white p-3 rounded-2xl shadow-sm border border-gray-100">
+        <div className="flex items-center justify-between mb-2 bg-white p-3 rounded-2xl shadow-sm border border-gray-100">
           <button onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1))} className="p-1"><ChevronLeft size={20}/></button>
           <h2 className="text-lg font-bold">{currentDate.getFullYear()}年 {currentDate.getMonth() + 1}月</h2>
           <button onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1))} className="p-1"><ChevronRight size={20}/></button>
         </div>
+        <div className="flex justify-end mb-2">
+          <div className="inline-flex bg-gray-200/80 p-0.5 rounded-xl text-[11px] font-bold">
+            <button
+              type="button"
+              onClick={() => onChangeWeekStart && onChangeWeekStart('sun')}
+              className={`px-2.5 py-1 rounded-lg transition-all ${weekStart === 'sun' ? 'bg-white text-indigo-600 shadow-xs' : 'text-gray-500 hover:text-gray-700'}`}
+            >
+              日曜始まり
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeWeekStart && onChangeWeekStart('mon')}
+              className={`px-2.5 py-1 rounded-lg transition-all ${weekStart === 'mon' ? 'bg-white text-indigo-600 shadow-xs' : 'text-gray-500 hover:text-gray-700'}`}
+            >
+              月曜始まり
+            </button>
+          </div>
+        </div>
         <div className="grid grid-cols-7 gap-1">
-          {['日', '月', '火', '水', '木', '金', '土'].map((d, i) => <div key={d} className={`text-center text-xs py-2 ${i===0?'text-red-500':i===6?'text-blue-500':'text-gray-500'}`}>{d}</div>)}
+          {dayLabels.map((d) => (
+            <div key={d} className={`text-center text-xs py-2 font-medium ${d === '日' ? 'text-red-500' : d === '土' ? 'text-blue-500' : 'text-gray-500'}`}>
+              {d}
+            </div>
+          ))}
           {days}
         </div>
       </div>
