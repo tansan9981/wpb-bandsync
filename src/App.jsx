@@ -218,7 +218,7 @@ function TutorialModal({ onClose }) {
               </div>
               <h3 className="text-lg font-bold text-gray-900">2. 繰り返しと期間設定</h3>
               <p className="text-sm text-gray-600 leading-relaxed text-left">
-                「毎週」「毎月」などの繰り返しは、<strong>「開始日〜終了日」の期間を指定して</strong>登録できます。<br/><br/>
+                「毎週」「毎月」などの繰り返しは、<strong>「開始日〜終了日」の期間を指定して</strong>登録できるようになりました。<br/><br/>
                 また、<strong>「この日を一括で設定（全日）」</strong>のボタンを使えば、1日丸ごとの予定をまとめて入力・解除できます！
               </p>
             </div>
@@ -257,7 +257,7 @@ function TutorialModal({ onClose }) {
               </div>
               <h3 className="text-lg font-bold text-gray-900">5. 特定のメンバーとも予定を合わせられる！</h3>
               <p className="text-sm text-gray-600 leading-relaxed text-left">
-                グループ画面の「カレンダー」や「空き日一覧」では、<strong>メンバーごとのON/OFFフィルター</strong>を使って特定のメンバー同士だけの空き日も簡単に探せます！
+                グループ画面の「カレンダー」や「空き日一覧」では、<strong>メンバーごとのON/OFFフィルター</strong>や<strong>「全員表示 / 自分のみ」</strong>切り替えを使って予定を簡単に探せます！
               </p>
             </div>
           )}
@@ -297,7 +297,7 @@ export default function App() {
   const [authForm, setAuthForm] = useState({ username: '', password: '', confirmPassword: '', displayName: '', year: defaultYearOption, parts: [] });
   const [authError, setAuthError] = useState('');
 
-const [activeGroup, setActiveGroup] = useState(null);
+  const [activeGroup, setActiveGroup] = useState(null);
   const [showTutorial, setShowTutorial] = useState(false);
   const [weekStart, setWeekStart] = useState(() => {
     return localStorage.getItem('wpb_bandsync_week_start') || 'sun';
@@ -489,7 +489,7 @@ const [activeGroup, setActiveGroup] = useState(null);
         </div>
       </header>
       
- <main className="flex-1 w-full max-w-md mx-auto pb-20 relative">
+      <main className="flex-1 w-full max-w-md mx-auto pb-20 relative">
         {activeTab === 'mySchedule' && <MyScheduleView user={user} setUser={setUser} weekStart={weekStart} onChangeWeekStart={handleChangeWeekStart} />}
         {activeTab === 'groups' && <GroupsView user={user} activeGroup={activeGroup} setActiveGroup={setActiveGroup} weekStart={weekStart} onChangeWeekStart={handleChangeWeekStart} />}
         {activeTab === 'profile' && <ProfileView user={user} setUser={setUser} setShowTutorial={setShowTutorial} handleLogout={handleLogout} />}
@@ -594,15 +594,12 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
 
       let updatedList;
       if (existing && existing.studio === studio) {
-        // 同じスタジオをもう一度押したら解除
         updatedList = currentList.filter(p => !(p.date === dStr && p.period === period));
       } else if (existing) {
-        // 別のスタジオを押したらスタジオ変更
         updatedList = currentList.map(p =>
           p.date === dStr && p.period === period ? { ...p, studio } : p
         );
       } else {
-        // 新規登録
         updatedList = [
           ...currentList,
           { id: `pp_${Date.now()}_${period}`, date: dStr, period, studio }
@@ -921,7 +918,7 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
     }
   };
 
-const renderCalendar = () => {
+  const renderCalendar = () => {
     const daysInMonth = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0).getDate();
     const firstDayOfMonth = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1).getDay();
     const startOffset = weekStart === 'mon' ? (firstDayOfMonth + 6) % 7 : firstDayOfMonth;
@@ -1336,9 +1333,9 @@ const renderCalendar = () => {
 }
 
 // --- GroupsView ---
-function GroupsView({ user, activeGroup, setActiveGroup }) {
+function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onChangeWeekStart }) {
   const [groups, setGroups] = useState([]);
-  const [allGroupsInDb, setAllGroupsInDb] = useState([]); // 全メンバーの練習予定を算出するための全グループ配列
+  const [allGroupsInDb, setAllGroupsInDb] = useState([]);
   const [showCreate, setShowCreate] = useState(false);
   const [showJoin, setShowJoin] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
@@ -1371,6 +1368,8 @@ function GroupsView({ user, activeGroup, setActiveGroup }) {
   const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState(null);
   const [isUpdatingPractice, setIsUpdatingPractice] = useState(false);
+  const [calendarViewMode, setCalendarViewMode] = useState('group'); // 'group' | 'self'
+  const [groupWeekStart, setGroupWeekStart] = useState(weekStart);
 
   // 特定のメンバーだけで予定を合わせるためのメンバーフィルター（ON / OFF）用ステート
   const [showMemberFilterPanel, setShowMemberFilterPanel] = useState(true);
@@ -1381,6 +1380,20 @@ function GroupsView({ user, activeGroup, setActiveGroup }) {
   const [selectedBandCategoryFilter, setSelectedBandCategoryFilter] = useState('すべて');
   const [hiddenBandKeys, setHiddenBandKeys] = useState([]);
   const [isManagingBandVisibility, setIsManagingBandVisibility] = useState(false);
+
+  // グループ内・自分専用の「日曜始まり / 月曜始まり」切り替え保存
+  const handleChangeGroupWeekStart = (mode) => {
+    setGroupWeekStart(mode);
+    if (activeGroup && user) {
+      localStorage.setItem(`wpb_bandsync_group_week_start_${user.id}_${activeGroup.id}`, mode);
+    }
+  };
+
+  const getMyPersonalPracticeForSlot = (date, period) => {
+    const dStr = getLocalYMD(date);
+    const list = Array.isArray(user.personalPractices) ? user.personalPractices : [];
+    return list.find(p => p.date === dStr && p.period === period) || null;
+  };
 
   useEffect(() => {
     if (!db) return;
@@ -1395,6 +1408,11 @@ function GroupsView({ user, activeGroup, setActiveGroup }) {
 
   useEffect(() => {
     setExcludedMemberIds([]);
+    setCalendarViewMode('group');
+    if (activeGroup && user) {
+      const saved = localStorage.getItem(`wpb_bandsync_group_week_start_${user.id}_${activeGroup.id}`);
+      setGroupWeekStart(saved || weekStart || 'sun');
+    }
     if (activeGroup && db) {
       setGroupMemo(activeGroup.memo || '');
       const fetchDetails = async () => {
@@ -1452,15 +1470,12 @@ function GroupsView({ user, activeGroup, setActiveGroup }) {
 
       let updatedPractices;
       if (existing && existing.studio === studio) {
-        // 同じスタジオをもう一度押したら練習解除
         updatedPractices = currentPractices.filter(p => !(p.date === dStr && p.period === period));
       } else if (existing) {
-        // 別のスタジオボタンを押したらスタジオ変更
         updatedPractices = currentPractices.map(p =>
           p.date === dStr && p.period === period ? { ...p, studio } : p
         );
       } else {
-        // 新規に練習日時限を決定
         updatedPractices = [
           ...currentPractices,
           { id: `bp_${Date.now()}_${period}`, date: dStr, period, studio, updatedBy: user.displayName }
@@ -2113,17 +2128,20 @@ function GroupsView({ user, activeGroup, setActiveGroup }) {
     const renderGroupCalendar = () => {
       const daysInMonth = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0).getDate();
       const firstDayOfMonth = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1).getDay();
+      const startOffset = groupWeekStart === 'mon' ? (firstDayOfMonth + 6) % 7 : firstDayOfMonth;
+      const dayLabels = groupWeekStart === 'mon'
+        ? ['月', '火', '水', '木', '金', '土', '日']
+        : ['日', '月', '火', '水', '木', '金', '土'];
       const days = [];
       
-      const headers = ['日', '月', '火', '水', '木', '金', '土'].map((day, idx) => (
-        <div key={`h-${idx}`} className={`text-center text-xs font-medium py-2 ${idx === 0 ? 'text-red-500' : idx === 6 ? 'text-blue-500' : 'text-gray-500'}`}>{day}</div>
+      const headers = dayLabels.map((day) => (
+        <div key={`h-${day}`} className={`text-center text-xs font-medium py-2 ${day === '日' ? 'text-red-500' : day === '土' ? 'text-blue-500' : 'text-gray-500'}`}>{day}</div>
       ));
 
-      for (let i = 0; i < firstDayOfMonth; i++) days.push(<div key={`e-${i}`} className="p-2"></div>);
+      for (let i = 0; i < startOffset; i++) days.push(<div key={`e-${i}`} className="p-2"></div>);
 
       for (let i = 1; i <= daysInMonth; i++) {
         const d = new Date(currentDate.getFullYear(), currentDate.getMonth(), i);
-        const status = getDayStatus(d);
         const dStr = getLocalYMD(d);
         const dayPractices = (activeGroup.practices || []).filter(p => p.date === dStr);
         const hasPracticeOnDay = dayPractices.length > 0;
@@ -2131,22 +2149,79 @@ function GroupsView({ user, activeGroup, setActiveGroup }) {
         let bgColor = 'bg-white border border-gray-100';
         let icon = null;
 
-        if (hasPracticeOnDay) {
-          bgColor = 'bg-indigo-50 border-2 border-indigo-400 shadow-xs';
+        if (calendarViewMode === 'self') {
+          // 自分のみの予定表示モード
+          const periods = getPeriodListForDate(d);
+          let hasX = false;
+          let hasTriangle = false;
+          let hasOk = false;
+          let hasPersonal = false;
+
+          periods.forEach(p => {
+            const rule = getUserScheduleRule(user.id, d, p);
+            if (rule) {
+              if (rule.status === 'ok') hasOk = true;
+              else if (rule.status === 'triangle') hasTriangle = true;
+              else if (rule.status === 'x') hasX = true;
+            }
+            if (getMyPersonalPracticeForSlot(d, p)) hasPersonal = true;
+          });
+
+          if (hasPracticeOnDay) {
+            bgColor = 'bg-indigo-50 border-2 border-indigo-400 shadow-xs';
+          } else if (hasPersonal) {
+            bgColor = 'bg-purple-50 border border-purple-200';
+          } else if (hasX) {
+            bgColor = 'bg-white border border-gray-200';
+          } else if (hasTriangle) {
+            bgColor = 'bg-amber-50 border border-amber-200';
+          } else if (hasOk) {
+            bgColor = 'bg-blue-50 border border-blue-200';
+          } else {
+            bgColor = 'bg-emerald-50 border border-emerald-200';
+          }
+
           icon = (
-            <div className="flex items-center gap-0.5 mt-0.5">
-              <span className="bg-indigo-600 text-white text-[8px] font-bold px-1 py-0.2 rounded">
-                練{dayPractices.length > 1 ? dayPractices.length : ''}
-              </span>
-              {status.dayStatus === 'ok' && <Check size={10} className="text-emerald-600" strokeWidth={3} />}
+            <div className="flex items-center gap-0.5 mt-0.5 text-[10px] leading-none font-bold">
+              {hasPracticeOnDay && (
+                <span className="bg-indigo-600 text-white text-[8px] font-bold px-1 py-0.2 rounded">
+                  練{dayPractices.length > 1 ? dayPractices.length : ''}
+                </span>
+              )}
+              {hasPersonal && (
+                <span className="bg-purple-600 text-white text-[8px] font-bold px-1 py-0.2 rounded">
+                  個
+                </span>
+              )}
+              {hasX && <span className="text-red-500">×</span>}
+              {!hasX && hasTriangle && <span className="text-amber-500">△</span>}
+              {!hasX && !hasTriangle && hasOk && <span className="text-blue-500">〇</span>}
+              {!hasX && !hasTriangle && !hasOk && !hasPracticeOnDay && !hasPersonal && (
+                <Check size={11} className="text-emerald-500" strokeWidth={3} />
+              )}
             </div>
           );
-        } else if (status.dayStatus === 'ok') {
-          bgColor = 'bg-emerald-50 border border-emerald-300 shadow-sm';
-          icon = <Check size={12} className="text-emerald-500 mt-1" strokeWidth={3} />;
-        } else if (status.dayStatus === 'triangle') {
-          bgColor = 'bg-amber-50 border border-amber-300 shadow-sm';
-          icon = <span className="text-amber-500 text-[10px] font-bold mt-1">△</span>;
+        } else {
+          // グループ全員（または選択メンバー）の表示モード
+          const status = getDayStatus(d);
+
+          if (hasPracticeOnDay) {
+            bgColor = 'bg-indigo-50 border-2 border-indigo-400 shadow-xs';
+            icon = (
+              <div className="flex items-center gap-0.5 mt-0.5">
+                <span className="bg-indigo-600 text-white text-[8px] font-bold px-1 py-0.2 rounded">
+                  練{dayPractices.length > 1 ? dayPractices.length : ''}
+                </span>
+                {status.dayStatus === 'ok' && <Check size={10} className="text-emerald-600" strokeWidth={3} />}
+              </div>
+            );
+          } else if (status.dayStatus === 'ok') {
+            bgColor = 'bg-emerald-50 border border-emerald-300 shadow-sm';
+            icon = <Check size={12} className="text-emerald-500 mt-1" strokeWidth={3} />;
+          } else if (status.dayStatus === 'triangle') {
+            bgColor = 'bg-amber-50 border border-amber-300 shadow-sm';
+            icon = <span className="text-amber-500 text-[10px] font-bold mt-1">△</span>;
+          }
         }
         
         days.push(
@@ -2161,7 +2236,20 @@ function GroupsView({ user, activeGroup, setActiveGroup }) {
 
       return (
         <div className="px-4 pt-2 pb-4">
-          {excludedMemberIds.length > 0 && (
+          {calendarViewMode === 'self' ? (
+            <div className="mb-3 px-3 py-2 bg-purple-50 border border-purple-200 rounded-xl flex items-center justify-between text-xs text-purple-900">
+              <span>
+                <strong>自分のみの予定を表示中:</strong> 自分の空き・×・△・個人練習を表示しています
+              </span>
+              <button
+                type="button"
+                onClick={() => setCalendarViewMode('group')}
+                className="text-[10px] font-bold text-purple-800 underline shrink-0 ml-2"
+              >
+                全員表示に戻す
+              </button>
+            </div>
+          ) : excludedMemberIds.length > 0 && (
             <div className="mb-3 px-3 py-2 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between text-xs text-amber-900">
               <span>
                 <strong>絞り込み中 ({targetPlayingMembers.length}人):</strong> {targetPlayingMembers.map(m => m.displayName).join(', ') || '対象なし'}
@@ -2176,11 +2264,50 @@ function GroupsView({ user, activeGroup, setActiveGroup }) {
             </div>
           )}
 
-          <div className="flex items-center justify-between mb-4 bg-white p-3 rounded-2xl shadow-sm border border-gray-100">
+          <div className="flex items-center justify-between mb-2 bg-white p-3 rounded-2xl shadow-sm border border-gray-100">
             <button onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1))} className="p-1 hover:bg-gray-100 rounded-lg"><ChevronLeft size={20} className="text-gray-600"/></button>
             <h2 className="text-lg font-bold text-gray-800">{currentDate.getFullYear()}年 {currentDate.getMonth() + 1}月</h2>
             <button onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1))} className="p-1 hover:bg-gray-100 rounded-lg"><ChevronRight size={20} className="text-gray-600"/></button>
           </div>
+
+          <div className="flex items-center justify-between gap-2 mb-2">
+            {/* 全員表示 / 自分のみ 切り替えスイッチ */}
+            <div className="inline-flex bg-gray-200/80 p-0.5 rounded-xl text-[11px] font-bold">
+              <button
+                type="button"
+                onClick={() => setCalendarViewMode('group')}
+                className={`px-2.5 py-1 rounded-lg transition-all ${calendarViewMode === 'group' ? 'bg-white text-indigo-600 shadow-xs' : 'text-gray-500 hover:text-gray-700'}`}
+              >
+                全員表示
+              </button>
+              <button
+                type="button"
+                onClick={() => setCalendarViewMode('self')}
+                className={`px-2.5 py-1 rounded-lg transition-all ${calendarViewMode === 'self' ? 'bg-purple-600 text-white shadow-xs' : 'text-gray-500 hover:text-gray-700'}`}
+              >
+                自分のみ
+              </button>
+            </div>
+
+            {/* 日曜始まり / 月曜始まり 切り替えスイッチ（グループ内・自分専用） */}
+            <div className="inline-flex bg-gray-200/80 p-0.5 rounded-xl text-[11px] font-bold">
+              <button
+                type="button"
+                onClick={() => handleChangeGroupWeekStart('sun')}
+                className={`px-2.5 py-1 rounded-lg transition-all ${groupWeekStart === 'sun' ? 'bg-white text-indigo-600 shadow-xs' : 'text-gray-500 hover:text-gray-700'}`}
+              >
+                日曜始まり
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeGroupWeekStart('mon')}
+                className={`px-2.5 py-1 rounded-lg transition-all ${groupWeekStart === 'mon' ? 'bg-white text-indigo-600 shadow-xs' : 'text-gray-500 hover:text-gray-700'}`}
+              >
+                月曜始まり
+              </button>
+            </div>
+          </div>
+
           <div className="grid grid-cols-7 gap-1">{headers}{days}</div>
         </div>
       );
@@ -2190,18 +2317,23 @@ function GroupsView({ user, activeGroup, setActiveGroup }) {
       if (!selectedDate) return null;
       const status = getDayStatus(selectedDate);
       const actualMembersCount = targetPlayingMembers.length;
+      const isSelfMode = calendarViewMode === 'self';
 
       return (
         <div className="p-4 bg-white border-t rounded-t-3xl shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] mt-2">
           <div className="flex justify-between items-center mb-3">
             <div>
               <h3 className="text-lg font-bold text-gray-800">
-                {selectedDate.getMonth() + 1}/{selectedDate.getDate()} の空き状況・練習設定
+                {selectedDate.getMonth() + 1}/{selectedDate.getDate()} の{isSelfMode ? '自分の予定・練習設定' : '空き状況・練習設定'}
               </h3>
               <p className="text-[10px] text-gray-500 mt-0.5">
                 「1st.」「2st.」「その他」を選ぶとバンド練習日として全員のプロフィールに反映されます
               </p>
-              {excludedMemberIds.length > 0 && (
+              {isSelfMode ? (
+                <p className="text-[11px] text-purple-700 font-bold mt-0.5">
+                  ※自分のみの予定を表示中（上の「全員表示」でメンバー全員に戻せます）
+                </p>
+              ) : excludedMemberIds.length > 0 && (
                 <p className="text-[11px] text-amber-700 font-bold mt-0.5">
                   ※ONの{actualMembersCount}人（{targetPlayingMembers.map(m => m.displayName).join(', ')}）で計算中
                 </p>
@@ -2210,16 +2342,114 @@ function GroupsView({ user, activeGroup, setActiveGroup }) {
             <button onClick={() => setSelectedDate(null)} className="p-1 bg-gray-100 rounded-full text-gray-500 hover:bg-gray-200"><X size={16} /></button>
           </div>
 
-          {actualMembersCount === 0 ? (
+          {!isSelfMode && actualMembersCount === 0 ? (
             <div className="p-6 text-center text-xs text-gray-500 bg-gray-50 rounded-2xl">
               予定を合わせるメンバーが全員OFFになっています。上部パネルでメンバーをONにしてください。
             </div>
           ) : (
             <div className="space-y-2.5">
               {status.detail.map((p) => {
+                const bandPrac = getBandPracticeForSlot(selectedDate, p.period);
+
+                if (isSelfMode) {
+                  const myRule = getUserScheduleRule(user.id, selectedDate, p.period);
+                  const myPersonal = getMyPersonalPracticeForSlot(selectedDate, p.period);
+                  const myStatus = myRule ? (myRule.status || 'x') : 'free';
+
+                  let itemBg = 'bg-emerald-50 border-emerald-200';
+                  let badgeBg = 'bg-emerald-200 text-emerald-800';
+                  if (bandPrac) {
+                    itemBg = 'bg-indigo-50/70 border-indigo-300 ring-1 ring-indigo-200';
+                    badgeBg = 'bg-indigo-600 text-white';
+                  } else if (myStatus === 'x') {
+                    itemBg = 'bg-red-50/60 border-red-200';
+                    badgeBg = 'bg-red-100 text-red-700';
+                  } else if (myStatus === 'triangle') {
+                    itemBg = 'bg-amber-50 border-amber-200';
+                    badgeBg = 'bg-amber-200 text-amber-800';
+                  } else if (myStatus === 'ok') {
+                    itemBg = 'bg-blue-50 border-blue-200';
+                    badgeBg = 'bg-blue-200 text-blue-800';
+                  }
+
+                  return (
+                    <div key={p.period} className={`p-3 rounded-xl border space-y-2 ${itemBg}`}>
+                      <div className="flex items-center gap-3">
+                        <div className={`w-14 text-center font-bold text-xs py-1.5 rounded-lg shrink-0 ${badgeBg}`}>
+                          {formatPeriod(p.period)}
+                        </div>
+                        <div className="flex-1 space-y-1">
+                          {p.bossNotice && (
+                            <div className="text-xs font-bold text-gray-800 flex items-center gap-1 bg-white/90 p-1.5 rounded-lg border border-gray-200 shadow-sm">
+                              <AlertTriangle size={14} className="shrink-0 text-amber-500" />
+                              <span>【{formatPeriod(p.period)}】管理者連絡: {p.bossNotice}</span>
+                            </div>
+                          )}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {myStatus === 'x' && (
+                              <span className="text-xs font-bold text-red-600">× 行けない（マイ予定）</span>
+                            )}
+                            {myStatus === 'triangle' && (
+                              <span className="text-xs font-bold text-amber-700">△ 微妙（マイ予定）</span>
+                            )}
+                            {myStatus === 'ok' && (
+                              <span className="text-xs font-bold text-blue-600">〇 臨時OK（マイ予定）</span>
+                            )}
+                            {myStatus === 'free' && (
+                              <span className="text-xs font-bold text-emerald-600 flex items-center gap-1">
+                                <Check size={14} /> 空いています
+                              </span>
+                            )}
+                            {myPersonal && (
+                              <span className="text-[10px] font-bold bg-purple-600 text-white px-2 py-0.5 rounded-full">
+                                個人練習 ({myPersonal.studio})
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-gray-200/70 flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold text-indigo-900 shrink-0">
+                          {bandPrac ? `練習決定済 (${bandPrac.studio}):` : '練習決定:'}
+                        </span>
+                        <div className="flex-1 flex gap-1">
+                          {STUDIO_OPTIONS.map(st => {
+                            const isSelected = bandPrac && bandPrac.studio === st;
+                            return (
+                              <button
+                                type="button"
+                                key={st}
+                                disabled={isUpdatingPractice}
+                                onClick={() => handleToggleBandPractice(selectedDate, p.period, st)}
+                                className={`flex-1 py-1 rounded-lg text-[10px] font-bold border transition-all ${
+                                  isSelected
+                                    ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
+                                    : 'bg-white text-gray-700 border-gray-200 hover:bg-indigo-50'
+                                }`}
+                              >
+                                {isSelected ? `✓ ${st}` : st}
+                              </button>
+                            );
+                          })}
+                          {bandPrac && (
+                            <button
+                              type="button"
+                              disabled={isUpdatingPractice}
+                              onClick={() => handleToggleBandPractice(selectedDate, p.period, bandPrac.studio)}
+                              className="px-2 py-1 rounded-lg text-[10px] font-bold bg-white text-red-600 border border-red-200 hover:bg-red-50"
+                            >
+                              解除
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
                 const isAllOK = p.xMembers.length === 0 && p.triangleMembers.length === 0 && actualMembersCount > 0;
                 const isTriangle = p.xMembers.length === 0 && p.triangleMembers.length > 0 && actualMembersCount > 0;
-                const bandPrac = getBandPracticeForSlot(selectedDate, p.period);
                 
                 let itemBg = 'bg-gray-50 border-gray-100';
                 let badgeBg = 'bg-gray-200 text-gray-700';
