@@ -1,13 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { initializeApp } from "firebase/app";
 import { 
-  getFirestore, collection, addDoc, getDocs, doc, updateDoc, 
+  getFirestore, collection, addDoc, getDocs, doc, getDoc, updateDoc, 
   deleteDoc, query, where
 } from "firebase/firestore";
 import { 
   Calendar as CalendarIcon, Users, User, Settings, Check, 
   X, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Shield, LogOut, 
-  Trash2, KeyRound, BookOpen, AlertTriangle, Edit2, Plus, Eye, EyeOff
+  Trash2, KeyRound, BookOpen, AlertTriangle, Edit2, Plus, Eye, EyeOff,
+  RefreshCw, RotateCcw
 } from 'lucide-react';
 
 // --- Firebase Configuration ---
@@ -119,6 +120,20 @@ const formatYMDWithDay = (ymdStr) => {
   return `${m}/${d}(${dayName})`;
 };
 
+// localStorage 内のユーザー情報を最新に保つ共通関数
+const saveUserToLocalStorage = (updatedUser) => {
+  const storedAuth = localStorage.getItem('wpb_bandsync_auth');
+  if (storedAuth) {
+    try {
+      const parsed = JSON.parse(storedAuth);
+      parsed.userData = updatedUser;
+      localStorage.setItem('wpb_bandsync_auth', JSON.stringify(parsed));
+    } catch (e) {
+      console.warn("Storage update error", e);
+    }
+  }
+};
+
 // 特定のユーザーの「バンド練習」＋「個人練習」をすべて集約して日時順に並べる関数
 const collectUserAllPractices = (targetUserObj, allGroupsList) => {
   if (!targetUserObj) return [];
@@ -205,7 +220,7 @@ function TutorialModal({ onClose }) {
               <h3 className="text-lg font-bold text-gray-900">1. マイ予定・個人練習の入力</h3>
               <p className="text-sm text-gray-600 leading-relaxed text-left">
                 「マイ予定」タブからカレンダーの日付をタップします。<br/><br/>
-                <strong className="text-red-500">行けない（×）</strong>や<strong className="text-amber-500">微妙（△）</strong>の登録だけでなく、<strong>「個人練習（1st. / 2st. / その他）」</strong>もその場で登録できます！
+                <strong className="text-red-500">行けない（×）</strong>や<strong className="text-amber-500">微妙（△）</strong>の登録だけでなく、<strong>「個人練習（1st. / 2st. / その他）」</strong>や<strong>「リセットモード」</strong>で予定の整理も簡単にできます！
               </p>
             </div>
           )}
@@ -216,10 +231,10 @@ function TutorialModal({ onClose }) {
                 <div className="px-3 py-1.5 bg-indigo-100 text-indigo-700 rounded-lg text-sm font-bold">毎週</div>
                 <div className="px-3 py-1.5 bg-indigo-100 text-indigo-700 rounded-lg text-sm font-bold">全日一括</div>
               </div>
-              <h3 className="text-lg font-bold text-gray-900">2. 繰り返しと期間設定</h3>
+              <h3 className="text-lg font-bold text-gray-900">2. 繰り返しとリセット</h3>
               <p className="text-sm text-gray-600 leading-relaxed text-left">
-                「毎週」「毎月」などの繰り返しは、<strong>「開始日〜終了日」の期間を指定して</strong>登録できるようになりました。<br/><br/>
-                また、<strong>「この日を一括で設定（全日）」</strong>のボタンを使えば、1日丸ごとの予定をまとめて入力・解除できます！
+                「毎週」「毎月」「毎日」の繰り返しは、<strong>「開始日〜終了日」の期間を指定して</strong>登録できます。<br/><br/>
+                予定を消したいときは<strong>「リセットモード」</strong>に切り替えると、その日やその日以降の繰り返し予定をまとめてリセットできます！
               </p>
             </div>
           )}
@@ -242,10 +257,10 @@ function TutorialModal({ onClose }) {
               <div className="w-16 h-16 bg-indigo-100 text-indigo-600 rounded-2xl flex items-center justify-center mx-auto mb-2">
                 <Users size={32} />
               </div>
-              <h3 className="text-lg font-bold text-gray-900">4. バンド練習決定＆共有メモ</h3>
+              <h3 className="text-lg font-bold text-gray-900">4. バンドグループ＆練習決定</h3>
               <p className="text-sm text-gray-600 leading-relaxed text-left">
-                バンドグループのカレンダーから、<strong>「1st.」「2st.」「その他」を選んでバンド練習日時を決定</strong>できます。<br/><br/>
-                決まった練習や個人練習は、<strong>全員のプロフィール（マイページ）に自動で一覧表示</strong>されます！誰でも書けるグループメモ欄も活用してください。
+                バンドの種類を選んでグループを作成・参加すると、<strong>全員のプロフィールに所属バンドが自動追加</strong>されます（不要な場合はマイページから削除できます）。<br/><br/>
+                決まった練習や個人練習はプロフィールに自動で一覧表示されます！
               </p>
             </div>
           )}
@@ -253,11 +268,11 @@ function TutorialModal({ onClose }) {
           {step === 6 && (
             <div className="text-center space-y-4">
               <div className="w-16 h-16 bg-emerald-100 text-emerald-500 rounded-2xl flex items-center justify-center mx-auto mb-2">
-                <Check size={32} strokeWidth={3} />
+                <RefreshCw size={30} />
               </div>
-              <h3 className="text-lg font-bold text-gray-900">5. 特定のメンバーとも予定を合わせられる！</h3>
+              <h3 className="text-lg font-bold text-gray-900">5. 表示が古いときは「更新」</h3>
               <p className="text-sm text-gray-600 leading-relaxed text-left">
-                グループ画面の「カレンダー」や「空き日一覧」では、<strong>メンバーごとのON/OFFフィルター</strong>や<strong>「全員表示 / 自分のみ」</strong>切り替えを使って予定を簡単に探せます！
+                通信状況などでカレンダーや所属バンドが表示されない・最新にならないときは、画面右上の<strong>「更新」ボタン</strong>を押して最新データを読み込んでください！
               </p>
             </div>
           )}
@@ -303,10 +318,44 @@ export default function App() {
     return localStorage.getItem('wpb_bandsync_week_start') || 'sun';
   });
 
+  // 全体データの強制更新用ステート
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [isGlobalRefreshing, setIsGlobalRefreshing] = useState(false);
+  const [globalNotice, setGlobalNotice] = useState('');
+
   const handleChangeWeekStart = (mode) => {
     setWeekStart(mode);
     localStorage.setItem('wpb_bandsync_week_start', mode);
   };
+
+  // 最新のユーザー情報と全ビューのデータを再取得する更新処理
+  const handleGlobalRefresh = useCallback(async () => {
+    if (!db || !user || isGlobalRefreshing) return;
+    setIsGlobalRefreshing(true);
+    try {
+      const userSnap = await getDoc(doc(db, "users", user.id));
+      if (userSnap.exists()) {
+        const latestUser = { id: userSnap.id, ...userSnap.data() };
+        setUser(latestUser);
+        saveUserToLocalStorage(latestUser);
+      }
+      if (activeGroup) {
+        const groupSnap = await getDoc(doc(db, "groups", activeGroup.id));
+        if (groupSnap.exists()) {
+          setActiveGroup({ id: groupSnap.id, ...groupSnap.data() });
+        }
+      }
+      setRefreshKey(prev => prev + 1);
+      setGlobalNotice('最新データに更新しました');
+      setTimeout(() => setGlobalNotice(''), 2000);
+    } catch (e) {
+      console.warn("Refresh Error:", e);
+      setGlobalNotice('更新に失敗しました。通信環境を確認してください');
+      setTimeout(() => setGlobalNotice(''), 3000);
+    } finally {
+      setIsGlobalRefreshing(false);
+    }
+  }, [user, activeGroup, isGlobalRefreshing]);
 
   // ブラウザの自動翻訳を完全に無効化
   useEffect(() => {
@@ -328,6 +377,7 @@ export default function App() {
     }
   }, []);
 
+  // 初回起動時にログイン状態を復元し、Firestoreから最新ユーザー情報を同期
   useEffect(() => {
     const storedAuth = localStorage.getItem('wpb_bandsync_auth');
     if (storedAuth) {
@@ -335,6 +385,17 @@ export default function App() {
         const { userData, expiresAt } = JSON.parse(storedAuth);
         if (new Date().getTime() < expiresAt) {
           setUser(userData);
+          if (db && userData?.id) {
+            getDoc(doc(db, "users", userData.id))
+              .then(snap => {
+                if (snap.exists()) {
+                  const latestUser = { id: snap.id, ...snap.data() };
+                  setUser(latestUser);
+                  saveUserToLocalStorage(latestUser);
+                }
+              })
+              .catch(err => console.warn("Initial user sync error:", err));
+          }
         } else {
           localStorage.removeItem('wpb_bandsync_auth');
         }
@@ -485,15 +546,61 @@ export default function App() {
       <header className="bg-white shadow-sm border-b border-gray-100 z-30 sticky top-0">
         <div className="max-w-md mx-auto px-4 h-14 flex items-center justify-between">
           <h1 className="text-lg font-bold text-indigo-900">WPB BandSync</h1>
-          <button onClick={handleLogout} className="text-gray-400 hover:text-gray-600"><LogOut size={20} /></button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleGlobalRefresh}
+              disabled={isGlobalRefreshing}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 text-xs font-bold transition-colors disabled:opacity-60"
+              title="最新データを再読み込み"
+            >
+              <RefreshCw size={14} className={isGlobalRefreshing ? 'animate-spin' : ''} />
+              <span>{isGlobalRefreshing ? '更新中' : '更新'}</span>
+            </button>
+            <button onClick={handleLogout} className="text-gray-400 hover:text-gray-600 p-1" title="ログアウト"><LogOut size={20} /></button>
+          </div>
         </div>
+        {globalNotice && (
+          <div className="bg-indigo-600 text-white text-[11px] font-bold text-center py-1 px-4">
+            {globalNotice}
+          </div>
+        )}
       </header>
       
       <main className="flex-1 w-full max-w-md mx-auto pb-20 relative">
-        {activeTab === 'mySchedule' && <MyScheduleView user={user} setUser={setUser} weekStart={weekStart} onChangeWeekStart={handleChangeWeekStart} />}
-        {activeTab === 'groups' && <GroupsView user={user} activeGroup={activeGroup} setActiveGroup={setActiveGroup} weekStart={weekStart} onChangeWeekStart={handleChangeWeekStart} />}
-        {activeTab === 'profile' && <ProfileView user={user} setUser={setUser} setShowTutorial={setShowTutorial} handleLogout={handleLogout} />}
-        {activeTab === 'admin' && user.username === 'Boss' && <AdminView />}
+        {activeTab === 'mySchedule' && (
+          <MyScheduleView
+            user={user}
+            setUser={setUser}
+            weekStart={weekStart}
+            onChangeWeekStart={handleChangeWeekStart}
+            refreshKey={refreshKey}
+          />
+        )}
+        {activeTab === 'groups' && (
+          <GroupsView
+            user={user}
+            setUser={setUser}
+            activeGroup={activeGroup}
+            setActiveGroup={setActiveGroup}
+            weekStart={weekStart}
+            onChangeWeekStart={handleChangeWeekStart}
+            refreshKey={refreshKey}
+          />
+        )}
+        {activeTab === 'profile' && (
+          <ProfileView
+            user={user}
+            setUser={setUser}
+            setShowTutorial={setShowTutorial}
+            handleLogout={handleLogout}
+            refreshKey={refreshKey}
+            onGlobalRefresh={handleGlobalRefresh}
+          />
+        )}
+        {activeTab === 'admin' && user.username === 'Boss' && (
+          <AdminView refreshKey={refreshKey} />
+        )}
       </main>
 
       <nav className="bg-white border-t border-gray-200 fixed bottom-0 w-full z-30 pb-safe">
@@ -509,9 +616,8 @@ export default function App() {
     </div>
   );
 }
-
 // --- MyScheduleView ---
-function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart }) {
+function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart, refreshKey = 0 }) {
   const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState(null);
   const [mySchedules, setMySchedules] = useState([]);
@@ -519,30 +625,23 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
   const [myGroups, setMyGroups] = useState([]);
   
   const [inputStatus, setInputStatus] = useState('x'); 
+  const [isResetMode, setIsResetMode] = useState(false);
   const [customText, setCustomText] = useState(''); 
   const [isProcessing, setIsProcessing] = useState(false);
 
+  const [isLoadingData, setIsLoadingData] = useState(false);
+  const [loadError, setLoadError] = useState('');
+
   const [confirmDialog, setConfirmDialog] = useState(null);
 
-  const saveUserToLocalStorage = (updatedUser) => {
-    const storedAuth = localStorage.getItem('wpb_bandsync_auth');
-    if (storedAuth) {
-      try {
-        const parsed = JSON.parse(storedAuth);
-        parsed.userData = updatedUser;
-        localStorage.setItem('wpb_bandsync_auth', JSON.stringify(parsed));
-      } catch (e) {
-        console.warn("Storage update error", e);
-      }
-    }
-  };
-
-  useEffect(() => {
-    if (!db) return;
-    const fetchSchedulesAndGroups = async () => {
+  const fetchSchedulesAndGroups = useCallback(async () => {
+    if (!db || !user?.id) return;
+    setIsLoadingData(true);
+    setLoadError('');
+    try {
       const q = query(collection(db, "schedules"), where("userId", "==", user.id));
       const snap = await getDocs(q);
-      setMySchedules(snap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+      setMySchedules(snap.docs.map(d => ({ id: d.id, ...d.data() })));
 
       const groupQ = query(collection(db, "groups"), where("members", "array-contains", user.id));
       const groupSnap = await getDocs(groupQ);
@@ -553,11 +652,19 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
         const bossId = usersSnap.docs[0].id;
         const bossQ = query(collection(db, "schedules"), where("userId", "==", bossId));
         const bossSnap = await getDocs(bossQ);
-        setBossSchedules(bossSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+        setBossSchedules(bossSnap.docs.map(d => ({ id: d.id, ...d.data() })));
       }
-    };
+    } catch (err) {
+      console.warn("MySchedule fetch error:", err);
+      setLoadError('予定データの読み込みに失敗しました。下のボタンから再読み込みしてください。');
+    } finally {
+      setIsLoadingData(false);
+    }
+  }, [user?.id]);
+
+  useEffect(() => {
     fetchSchedulesAndGroups();
-  }, [user]);
+  }, [fetchSchedulesAndGroups, refreshKey]);
 
   // 指定した日・時限の「個人練習」を取得
   const getPersonalPracticeForSlot = (date, period) => {
@@ -661,10 +768,21 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
     return computeScheduleRule(mySchedules, date, period);
   };
 
+  const parseLocalYMD = (ymdStr) => {
+    const [y, m, d] = ymdStr.split('-').map(Number);
+    return new Date(y, m - 1, d);
+  };
+
   const getPrevDayYMD = (ymdStr) => {
     const [y, m, d] = ymdStr.split('-').map(Number);
     const prev = new Date(y, m - 1, d - 1);
     return getLocalYMD(prev);
+  };
+
+  const getNextDayYMD = (ymdStr) => {
+    const [y, m, d] = ymdStr.split('-').map(Number);
+    const next = new Date(y, m - 1, d + 1);
+    return getLocalYMD(next);
   };
 
   const applyPeriodRuleChange = async (schedulesList, date, period, type, newStatus, textVal, startDateVal, endDateVal, mode) => {
@@ -766,6 +884,177 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
     return updated;
   };
 
+  // リセットモード用：1つの時限に対して指定範囲（この日 / 毎週 / 毎月 / 毎日）の予定を解除・分割する共通関数
+  const resetPeriodRules = async (schedulesList, date, period, resetType) => {
+    let updated = [...schedulesList];
+    const dStr = getLocalYMD(date);
+    const prevDayStr = getPrevDayYMD(dStr);
+    const nextDayStr = getNextDayYMD(dStr);
+    const targetDow = date.getDay();
+    const targetDom = date.getDate();
+
+    const terminateFromDate = async (rule) => {
+      const safeStart = rule.startDate || '2000-01-01';
+      if (rule.type === 'once' || safeStart >= dStr) {
+        await deleteDoc(doc(db, "schedules", rule.id));
+        updated = updated.filter(r => r.id !== rule.id);
+      } else {
+        await updateDoc(doc(db, "schedules", rule.id), { endDate: prevDayStr });
+        updated = updated.map(r => r.id === rule.id ? { ...r, endDate: prevDayStr } : r);
+      }
+    };
+
+    if (resetType === 'once') {
+      // 1. この日の個別予定（once）を削除
+      const onceTargets = updated.filter(r => r.period === period && r.type === 'once' && r.date === dStr);
+      for (const r of onceTargets) {
+        await deleteDoc(doc(db, "schedules", r.id));
+        updated = updated.filter(item => item.id !== r.id);
+      }
+
+      // 2. この日に該当する繰り返し予定があれば、この日だけを除外（前後分割または開始/終了日調整）
+      const overlappingRecurring = updated.filter(r => {
+        if (r.period !== period || r.type === 'once') return false;
+        if (r.startDate && r.startDate > dStr) return false;
+        if (r.endDate && r.endDate < dStr) return false;
+        if (r.type === 'weekly' && r.dayOfWeek !== targetDow) return false;
+        if (r.type === 'monthly' && r.dayOfMonth !== targetDom) return false;
+        return true;
+      });
+
+      for (const r of overlappingRecurring) {
+        const safeStart = r.startDate || '2000-01-01';
+        const hasEnd = Boolean(r.endDate);
+        if (safeStart >= dStr && hasEnd && r.endDate <= dStr) {
+          await deleteDoc(doc(db, "schedules", r.id));
+          updated = updated.filter(item => item.id !== r.id);
+        } else if (safeStart >= dStr) {
+          await updateDoc(doc(db, "schedules", r.id), { startDate: nextDayStr });
+          updated = updated.map(item => item.id === r.id ? { ...item, startDate: nextDayStr } : item);
+        } else if (hasEnd && r.endDate <= dStr) {
+          await updateDoc(doc(db, "schedules", r.id), { endDate: prevDayStr });
+          updated = updated.map(item => item.id === r.id ? { ...item, endDate: prevDayStr } : item);
+        } else {
+          // 前半を昨日までで終了し、後半を翌日から再開
+          await updateDoc(doc(db, "schedules", r.id), { endDate: prevDayStr });
+          updated = updated.map(item => item.id === r.id ? { ...item, endDate: prevDayStr } : item);
+
+          const { id: _unusedId, ...restRule } = r;
+          const afterRule = { ...restRule, startDate: nextDayStr, endDate: r.endDate || '' };
+          const docRef = await addDoc(collection(db, "schedules"), afterRule);
+          updated.push({ id: docRef.id, ...afterRule });
+        }
+      }
+    } else if (resetType === 'weekly') {
+      // この日以降の毎週〇曜日のルールを終了・削除
+      const weeklyTargets = updated.filter(r =>
+        r.period === period &&
+        r.type === 'weekly' &&
+        r.dayOfWeek === targetDow &&
+        (!r.endDate || r.endDate >= dStr)
+      );
+      for (const r of weeklyTargets) {
+        await terminateFromDate(r);
+      }
+      // この日以降で同じ曜日に設定されている個別予定（once）も削除
+      const onceSameDow = updated.filter(r =>
+        r.period === period &&
+        r.type === 'once' &&
+        r.date &&
+        r.date >= dStr &&
+        parseLocalYMD(r.date).getDay() === targetDow
+      );
+      for (const r of onceSameDow) {
+        await deleteDoc(doc(db, "schedules", r.id));
+        updated = updated.filter(item => item.id !== r.id);
+      }
+    } else if (resetType === 'monthly') {
+      // この日以降の毎月〇日のルールを終了・削除
+      const monthlyTargets = updated.filter(r =>
+        r.period === period &&
+        r.type === 'monthly' &&
+        r.dayOfMonth === targetDom &&
+        (!r.endDate || r.endDate >= dStr)
+      );
+      for (const r of monthlyTargets) {
+        await terminateFromDate(r);
+      }
+      // この日以降で同じ日にちに設定されている個別予定（once）も削除
+      const onceSameDom = updated.filter(r =>
+        r.period === period &&
+        r.type === 'once' &&
+        r.date &&
+        r.date >= dStr &&
+        parseLocalYMD(r.date).getDate() === targetDom
+      );
+      for (const r of onceSameDom) {
+        await deleteDoc(doc(db, "schedules", r.id));
+        updated = updated.filter(item => item.id !== r.id);
+      }
+    } else if (resetType === 'daily') {
+      // この日以降の毎日（すべての予定ルール）を終了・削除
+      const allFutureTargets = updated.filter(r => {
+        if (r.period !== period) return false;
+        if (r.type === 'once') return Boolean(r.date && r.date >= dStr);
+        return !r.endDate || r.endDate >= dStr;
+      });
+      for (const r of allFutureTargets) {
+        await terminateFromDate(r);
+      }
+    }
+
+    return updated;
+  };
+
+  const executeResetSinglePeriod = async (date, period, resetType) => {
+    if (isProcessing) return;
+    setIsProcessing(true);
+    try {
+      const updatedSchedules = await resetPeriodRules(mySchedules, date, period, resetType);
+      setMySchedules(updatedSchedules);
+
+      if (user.username === 'Boss') {
+        const bossQ = query(collection(db, "schedules"), where("userId", "==", user.id));
+        const bossSnap = await getDocs(bossQ);
+        setBossSchedules(bossSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+      }
+    } catch (e) {
+      alert("リセット処理でエラーが発生しました: " + e.message);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const executeResetAllDay = async (resetType) => {
+    if (isProcessing || !selectedDate) return;
+    setIsProcessing(true);
+    const targetPeriods = (resetType === 'daily' || resetType === 'monthly')
+      ? ['1', '2', 'lunch', '3', '4', '5', '6']
+      : getPeriodListForDate(selectedDate);
+
+    let updatedSchedules = [...mySchedules];
+    let hasError = false;
+    let errorMessage = "";
+
+    for (const period of targetPeriods) {
+      try {
+        updatedSchedules = await resetPeriodRules(updatedSchedules, selectedDate, period, resetType);
+      } catch (err) {
+        hasError = true;
+        errorMessage = err.message;
+      }
+    }
+
+    setMySchedules(updatedSchedules);
+    if (user.username === 'Boss') {
+      const bossQ = query(collection(db, "schedules"), where("userId", "==", user.id));
+      const bossSnap = await getDocs(bossQ);
+      setBossSchedules(bossSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+    }
+    setIsProcessing(false);
+    if (hasError) alert("一括リセットの一部でエラーが発生しました: " + errorMessage);
+  };
+
   const toggleSchedule = async (date, period, type, newStatus, textVal = '', startDateVal = '', endDateVal = '') => {
     if (isProcessing) return;
     setIsProcessing(true);
@@ -796,7 +1085,7 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
       if (user.username === 'Boss') {
         const bossQ = query(collection(db, "schedules"), where("userId", "==", user.id));
         const bossSnap = await getDocs(bossQ);
-        setBossSchedules(bossSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+        setBossSchedules(bossSnap.docs.map(d => ({ id: d.id, ...d.data() })));
       }
     } catch (e) {
       alert("更新エラー: " + e.message);
@@ -850,7 +1139,7 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
     if (user.username === 'Boss') {
       const bossQ = query(collection(db, "schedules"), where("userId", "==", user.id));
       const bossSnap = await getDocs(bossQ);
-      setBossSchedules(bossSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+      setBossSchedules(bossSnap.docs.map(d => ({ id: d.id, ...d.data() })));
     }
     setIsProcessing(false);
     if (hasError) alert("一括更新の一部でエラーが発生しました: " + errorMessage);
@@ -868,13 +1157,53 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
   const getTypeLabel = (type, date) => {
     const dayName = ['日','月','火','水','木','金','土'][date.getDay()];
     if (type === 'once') return `${date.getMonth() + 1}/${date.getDate()}(${dayName})のみ`;
-    if (type === 'weekly') return `毎週${dayName}曜日`;
-    if (type === 'monthly') return `毎月${date.getDate()}日`;
-    if (type === 'daily') return `毎日`;
+    if (type === 'weekly') return `${date.getMonth() + 1}/${date.getDate()}以降の毎週${dayName}曜日`;
+    if (type === 'monthly') return `${date.getMonth() + 1}/${date.getDate()}以降の毎月${date.getDate()}日`;
+    if (type === 'daily') return `${date.getMonth() + 1}/${date.getDate()}以降の毎日`;
     return type;
   };
 
+  const requestResetSinglePeriod = (date, period, resetType) => {
+    const scopeLabel = getTypeLabel(resetType, date);
+    setConfirmDialog({
+      isDanger: true,
+      title: '予定リセットの確認',
+      message: `「${scopeLabel}」の【${formatPeriod(period)}】の予定をリセット（白紙）しますか？`,
+      subMessage: resetType === 'once'
+        ? '※繰り返し予定が設定されている場合は、この日だけが除外されます。'
+        : resetType === 'daily'
+          ? '※この日以降に設定されているすべての予定（毎週・毎月・毎日・個別）が解除されます。'
+          : '※この日以前の過去の予定はそのまま残ります。',
+      onConfirm: () => {
+        setConfirmDialog(null);
+        executeResetSinglePeriod(date, period, resetType);
+      }
+    });
+  };
+
+  const requestResetAllDay = (resetType) => {
+    const scopeLabel = getTypeLabel(resetType, selectedDate);
+    setConfirmDialog({
+      isDanger: true,
+      title: '一括リセットの確認',
+      message: `「${scopeLabel}」の【すべての時限（全日）】の予定を一括リセットしますか？`,
+      subMessage: resetType === 'once'
+        ? '※この日のすべての時限が空きの状態に戻ります。'
+        : resetType === 'daily'
+          ? '※この日以降の全時限の予定（毎週・毎月・毎日・個別）がすべて解除されます。'
+          : '※この日以前の過去の予定はそのまま残ります。',
+      onConfirm: () => {
+        setConfirmDialog(null);
+        executeResetAllDay(resetType);
+      }
+    });
+  };
+
   const requestToggleSchedule = (date, period, type, newStatus, textVal = '') => {
+    if (isResetMode) {
+      requestResetSinglePeriod(date, period, type);
+      return;
+    }
     const defaultStart = getLocalYMD(date);
     if (type === 'once') {
       toggleSchedule(date, period, type, newStatus, textVal, defaultStart, '');
@@ -896,6 +1225,10 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
   };
 
   const requestSetAllDay = (type) => {
+    if (isResetMode) {
+      requestResetAllDay(type);
+      return;
+    }
     const defaultStart = getLocalYMD(selectedDate);
     if (type === 'once') {
       setConfirmDialog({
@@ -958,7 +1291,7 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
 
       days.push(
         <div key={i} onClick={() => setSelectedDate(d)} className="p-1 cursor-pointer">
-          <div className={`h-13 rounded-xl flex flex-col items-center justify-center border ${bgColor} ${selectedDate?.toDateString() === d.toDateString() ? 'ring-2 ring-indigo-500' : ''}`}>
+          <div className={`min-h-[52px] py-1 rounded-xl flex flex-col items-center justify-center border ${bgColor} ${selectedDate?.toDateString() === d.toDateString() ? 'ring-2 ring-indigo-500' : ''}`}>
             <span className={`text-sm font-medium ${d.getDay()===0 ? 'text-red-500' : d.getDay()===6 ? 'text-blue-500' : 'text-gray-700'}`}>{i}</span>
             <div className="flex items-center gap-0.5 mt-0.5 text-[10px] leading-none font-bold">
               {hasBandPractice && <span className="bg-indigo-600 text-white px-1 py-0.5 rounded text-[8px]">練</span>}
@@ -973,12 +1306,39 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
     }
     return (
       <div className="p-4">
+        {loadError && (
+          <div className="mb-3 p-3 bg-red-50 border border-red-200 rounded-2xl flex items-center justify-between gap-2">
+            <span className="text-xs text-red-700 font-bold">{loadError}</span>
+            <button
+              type="button"
+              onClick={fetchSchedulesAndGroups}
+              className="px-3 py-1.5 bg-red-600 text-white rounded-xl text-xs font-bold shrink-0 flex items-center gap-1"
+            >
+              <RefreshCw size={12} /> 再読み込み
+            </button>
+          </div>
+        )}
+
         <div className="flex items-center justify-between mb-2 bg-white p-3 rounded-2xl shadow-sm border border-gray-100">
           <button onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1))} className="p-1"><ChevronLeft size={20}/></button>
-          <h2 className="text-lg font-bold">{currentDate.getFullYear()}年 {currentDate.getMonth() + 1}月</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-lg font-bold">{currentDate.getFullYear()}年 {currentDate.getMonth() + 1}月</h2>
+            {isLoadingData && <RefreshCw size={14} className="animate-spin text-indigo-500" />}
+          </div>
           <button onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1))} className="p-1"><ChevronRight size={20}/></button>
         </div>
-        <div className="flex justify-end mb-2">
+
+        <div className="flex items-center justify-between mb-2">
+          <button
+            type="button"
+            onClick={fetchSchedulesAndGroups}
+            disabled={isLoadingData}
+            className="text-[11px] font-bold text-gray-500 hover:text-indigo-600 flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-gray-200"
+          >
+            <RefreshCw size={11} className={isLoadingData ? 'animate-spin' : ''} />
+            <span>予定を再取得</span>
+          </button>
+
           <div className="inline-flex bg-gray-200/80 p-0.5 rounded-xl text-[11px] font-bold">
             <button
               type="button"
@@ -996,6 +1356,7 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
             </button>
           </div>
         </div>
+
         <div className="grid grid-cols-7 gap-1">
           {dayLabels.map((d) => (
             <div key={d} className={`text-center text-xs py-2 font-medium ${d === '日' ? 'text-red-500' : d === '土' ? 'text-blue-500' : 'text-gray-500'}`}>
@@ -1015,75 +1376,133 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
 
     return (
       <div className={`p-4 bg-white border-t rounded-t-3xl shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] mt-4 animate-in slide-in-from-bottom-4 transition-opacity ${isProcessing ? 'opacity-50 pointer-events-none' : ''}`}>
-        <div className="flex justify-between items-center mb-4">
-          <h3 className="text-lg font-bold text-gray-800">{selectedDate.getMonth() + 1}/{selectedDate.getDate()} の予定・個人練習</h3>
+        <div className="flex justify-between items-center mb-3">
+          <h3 className="text-lg font-bold text-gray-800">
+            {selectedDate.getMonth() + 1}/{selectedDate.getDate()} の予定・個人練習
+          </h3>
           <button onClick={() => setSelectedDate(null)} className="p-1 bg-gray-100 rounded-full hover:bg-gray-200"><X size={16}/></button>
         </div>
-        
-        <div className="flex gap-1 mb-2 bg-gray-100 p-1 rounded-xl">
-          <button onClick={() => setInputStatus('x')} className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors ${inputStatus === 'x' ? 'bg-red-500 text-white shadow' : 'text-gray-500 hover:bg-gray-200'}`}>× 行けない</button>
-          <button onClick={() => setInputStatus('triangle')} className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors ${inputStatus === 'triangle' ? 'bg-amber-500 text-white shadow' : 'text-gray-500 hover:bg-gray-200'}`}>△ 微妙</button>
-          <button onClick={() => setInputStatus('ok')} className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors ${inputStatus === 'ok' ? 'bg-blue-500 text-white shadow' : 'text-gray-500 hover:bg-gray-200'}`}>〇 臨時OK</button>
+
+        {/* 通常入力モード / リセットモード 切り替えバー */}
+        <div className="flex items-center justify-between gap-2 mb-3 p-1.5 bg-gray-100 rounded-2xl border border-gray-200">
+          <button
+            type="button"
+            onClick={() => setIsResetMode(false)}
+            className={`flex-1 py-2 rounded-xl text-xs font-bold transition-all ${
+              !isResetMode ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            通常入力モード
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsResetMode(true)}
+            className={`flex-1 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition-all ${
+              isResetMode ? 'bg-rose-600 text-white shadow-sm' : 'text-rose-600 hover:bg-rose-50'
+            }`}
+          >
+            <RotateCcw size={13} />
+            <span>リセットモード</span>
+          </button>
         </div>
 
-        {isBoss && (
-          <div className="grid grid-cols-2 gap-1 mb-3">
-            <button onClick={() => setInputStatus('studio1')} className={`py-2 text-xs font-bold rounded-lg transition-colors border ${inputStatus === 'studio1' ? 'bg-indigo-600 text-white border-indigo-700 shadow' : 'bg-indigo-50 text-indigo-700 border-indigo-200'}`}>1スタジオ不可</button>
-            <button onClick={() => setInputStatus('studio2')} className={`py-2 text-xs font-bold rounded-lg transition-colors border ${inputStatus === 'studio2' ? 'bg-indigo-600 text-white border-indigo-700 shadow' : 'bg-indigo-50 text-indigo-700 border-indigo-200'}`}>2スタジオ不可</button>
-          </div>
-        )}
-
-        {isBoss && (
-          <div className="mb-4">
-            <label className="block text-[10px] font-bold text-gray-700 mb-1">管理者手入力（各限に文字を表示）</label>
-            <input 
-              type="text" 
-              placeholder="例: 機材メンテナンス 等" 
-              className="w-full border border-gray-300 bg-gray-50 p-2 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500" 
-              value={customText} 
-              onChange={e => setCustomText(e.target.value)}
-            />
-          </div>
-        )}
-
-        <p className="text-[10px] text-gray-500 mb-4 bg-gray-50 p-2 rounded-lg leading-relaxed">
-          各時限の下段にある<strong>「個人練習（1st. / 2st. / その他）」</strong>ボタンを押すと、自分のプロフィールに個人練習として登録されます。
-        </p>
-
-        <div className="mb-4 p-3 bg-indigo-50 rounded-xl border border-indigo-100">
-          <div className="text-xs font-bold text-indigo-800 mb-2 flex items-center justify-between">
-            <span>この日を一括で設定（全日）</span>
-            <span className={`text-[10px] px-2 py-0.5 rounded-full text-white ${inputStatus === 'x' ? 'bg-red-500' : inputStatus === 'triangle' ? 'bg-amber-500' : inputStatus === 'ok' ? 'bg-blue-500' : 'bg-indigo-600'}`}>
-              選択中: {inputStatus === 'x' ? '×' : inputStatus === 'triangle' ? '△' : inputStatus === 'ok' ? '〇' : inputStatus === 'studio1' ? '1スタ不可' : '2スタ不可'}
-            </span>
-          </div>
-          <div className="flex gap-1">
-            {['once:この日', 'weekly:毎週', 'monthly:毎月', 'daily:毎日'].map(t => {
-              const [type, label] = t.split(':');
-              const isDisabled = (inputStatus === 'ok' || inputStatus === 'studio1' || inputStatus === 'studio2') && type !== 'once';
-              const isAllSetForThisType = periods.every(period => {
-                const r = getScheduleRule(selectedDate, period);
-                return r && r.type === type && (r.status || 'x') === inputStatus;
-              });
-
-              return (
-                <button 
-                  key={`all-${type}`} 
-                  onClick={() => requestSetAllDay(type)}
-                  disabled={isDisabled}
-                  className={`flex-1 py-2 text-[10px] font-bold rounded-lg transition-colors border ${
-                    isDisabled ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed opacity-50' :
-                    isAllSetForThisType
-                      ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
-                      : 'bg-white border-indigo-200 text-indigo-700 hover:bg-indigo-50'
-                  }`}
+        {isResetMode ? (
+          <div className="mb-4 p-3 bg-rose-50 rounded-2xl border-2 border-rose-200 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-rose-800 font-bold text-xs">
+                <RotateCcw size={14} />
+                <span>リセットモード（この日から一括リセット）</span>
+              </div>
+            </div>
+            <p className="text-[10px] text-rose-700 leading-relaxed">
+              下のボタンを押すと、<strong>{selectedDate.getMonth() + 1}/{selectedDate.getDate()}</strong> を基準に選択した範囲の予定をリセット（削除）します。個別の時限だけ消す場合は下の一覧から選んでください。
+            </p>
+            <div className="grid grid-cols-4 gap-1">
+              {[
+                { type: 'once', label: 'この日(全日)' },
+                { type: 'weekly', label: '毎週(一括)' },
+                { type: 'monthly', label: '毎月(一括)' },
+                { type: 'daily', label: '毎日(一括)' }
+              ].map(btn => (
+                <button
+                  type="button"
+                  key={`reset-all-${btn.type}`}
+                  onClick={() => requestResetAllDay(btn.type)}
+                  className="py-2 px-1 text-[10px] font-bold rounded-xl bg-white text-rose-700 border border-rose-300 hover:bg-rose-600 hover:text-white transition-colors shadow-xs"
                 >
-                  {label}
+                  {btn.label}
                 </button>
-              );
-            })}
+              ))}
+            </div>
           </div>
-        </div>
+        ) : (
+          <>
+            <div className="flex gap-1 mb-2 bg-gray-100 p-1 rounded-xl">
+              <button onClick={() => setInputStatus('x')} className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors ${inputStatus === 'x' ? 'bg-red-500 text-white shadow' : 'text-gray-500 hover:bg-gray-200'}`}>× 行けない</button>
+              <button onClick={() => setInputStatus('triangle')} className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors ${inputStatus === 'triangle' ? 'bg-amber-500 text-white shadow' : 'text-gray-500 hover:bg-gray-200'}`}>△ 微妙</button>
+              <button onClick={() => setInputStatus('ok')} className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors ${inputStatus === 'ok' ? 'bg-blue-500 text-white shadow' : 'text-gray-500 hover:bg-gray-200'}`}>〇 臨時OK</button>
+            </div>
+
+            {isBoss && (
+              <div className="grid grid-cols-2 gap-1 mb-3">
+                <button onClick={() => setInputStatus('studio1')} className={`py-2 text-xs font-bold rounded-lg transition-colors border ${inputStatus === 'studio1' ? 'bg-indigo-600 text-white border-indigo-700 shadow' : 'bg-indigo-50 text-indigo-700 border-indigo-200'}`}>1スタジオ不可</button>
+                <button onClick={() => setInputStatus('studio2')} className={`py-2 text-xs font-bold rounded-lg transition-colors border ${inputStatus === 'studio2' ? 'bg-indigo-600 text-white border-indigo-700 shadow' : 'bg-indigo-50 text-indigo-700 border-indigo-200'}`}>2スタジオ不可</button>
+              </div>
+            )}
+
+            {isBoss && (
+              <div className="mb-4">
+                <label className="block text-[10px] font-bold text-gray-700 mb-1">管理者手入力（各限に文字を表示）</label>
+                <input 
+                  type="text" 
+                  placeholder="例: 機材メンテナンス 等" 
+                  className="w-full border border-gray-300 bg-gray-50 p-2 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500" 
+                  value={customText} 
+                  onChange={e => setCustomText(e.target.value)}
+                />
+              </div>
+            )}
+
+            <p className="text-[10px] text-gray-500 mb-4 bg-gray-50 p-2 rounded-lg leading-relaxed">
+              各時限の下段にある<strong>「個人練習（1st. / 2st. / その他）」</strong>ボタンを押すと、自分のプロフィールに個人練習として登録されます。
+            </p>
+
+            <div className="mb-4 p-3 bg-indigo-50 rounded-xl border border-indigo-100">
+              <div className="text-xs font-bold text-indigo-800 mb-2 flex items-center justify-between">
+                <span>この日を一括で設定（全日）</span>
+                <span className={`text-[10px] px-2 py-0.5 rounded-full text-white ${inputStatus === 'x' ? 'bg-red-500' : inputStatus === 'triangle' ? 'bg-amber-500' : inputStatus === 'ok' ? 'bg-blue-500' : 'bg-indigo-600'}`}>
+                  選択中: {inputStatus === 'x' ? '×' : inputStatus === 'triangle' ? '△' : inputStatus === 'ok' ? '〇' : inputStatus === 'studio1' ? '1スタ不可' : '2スタ不可'}
+                </span>
+              </div>
+              <div className="flex gap-1">
+                {['once:この日', 'weekly:毎週', 'monthly:毎月', 'daily:毎日'].map(t => {
+                  const [type, label] = t.split(':');
+                  const isDisabled = (inputStatus === 'ok' || inputStatus === 'studio1' || inputStatus === 'studio2') && type !== 'once';
+                  const isAllSetForThisType = periods.every(period => {
+                    const r = getScheduleRule(selectedDate, period);
+                    return r && r.type === type && (r.status || 'x') === inputStatus;
+                  });
+
+                  return (
+                    <button 
+                      key={`all-${type}`} 
+                      onClick={() => requestSetAllDay(type)}
+                      disabled={isDisabled}
+                      className={`flex-1 py-2 text-[10px] font-bold rounded-lg transition-colors border ${
+                        isDisabled ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed opacity-50' :
+                        isAllSetForThisType
+                          ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
+                          : 'bg-white border-indigo-200 text-indigo-700 hover:bg-indigo-50'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        )}
 
         <div className="space-y-3 border-t border-gray-100 pt-3">
           {periods.map(period => {
@@ -1105,6 +1524,9 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
             }
             
             const btnColor = (type) => {
+              if (isResetMode) {
+                return 'bg-white text-rose-700 border border-rose-300 hover:bg-rose-600 hover:text-white shadow-xs';
+              }
               if (isActive && activeType === type) {
                 if (activeStatus === 'studio1' || activeStatus === 'studio2') return 'bg-indigo-600 text-white shadow-sm ring-2 ring-indigo-200';
                 if (activeStatus === 'x') return 'bg-red-500 text-white shadow-sm ring-2 ring-red-200';
@@ -1126,7 +1548,9 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
             return (
               <div 
                 key={period} 
-                className="p-2.5 rounded-2xl border bg-gray-50/70 border-gray-200/80 transition-all space-y-2"
+                className={`p-2.5 rounded-2xl border transition-all space-y-2 ${
+                  isResetMode ? 'bg-rose-50/40 border-rose-200' : 'bg-gray-50/70 border-gray-200/80'
+                }`}
               >
                 {bossNoticeText && (
                   <div className="px-2.5 py-1.5 bg-white text-gray-800 rounded-xl text-[11px] font-bold flex items-center gap-1.5 border border-gray-200 shadow-sm">
@@ -1165,7 +1589,7 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
                   <div className="flex-1 grid grid-cols-4 gap-1">
                     {['once:この日', 'weekly:毎週', 'monthly:毎月', 'daily:毎日'].map(t => {
                       const [type, label] = t.split(':');
-                      const isDisabledByMode = (inputStatus === 'ok' || inputStatus === 'studio1' || inputStatus === 'studio2') && type !== 'once';
+                      const isDisabledByMode = !isResetMode && (inputStatus === 'ok' || inputStatus === 'studio1' || inputStatus === 'studio2') && type !== 'once';
 
                       return (
                         <button 
@@ -1174,7 +1598,7 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
                           disabled={isDisabledByMode} 
                           className={`py-2 text-[10px] font-bold rounded-xl transition-all ${btnColor(type)}`}
                         >
-                          {label}
+                          {isResetMode ? `${label}消去` : label}
                         </button>
                       );
                     })}
@@ -1182,39 +1606,41 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
                 </div>
 
                 {/* 個人練習の選択（1st. / 2st. / その他） */}
-                <div className="pt-1.5 border-t border-gray-200/70 flex items-center justify-between gap-2">
-                  <span className="text-[10px] font-bold text-purple-800 shrink-0">
-                    個人練習:
-                  </span>
-                  <div className="flex-1 flex gap-1">
-                    {STUDIO_OPTIONS.map(st => {
-                      const isSelected = personalPrac && personalPrac.studio === st;
-                      return (
+                {!isResetMode && (
+                  <div className="pt-1.5 border-t border-gray-200/70 flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold text-purple-800 shrink-0">
+                      個人練習:
+                    </span>
+                    <div className="flex-1 flex gap-1">
+                      {STUDIO_OPTIONS.map(st => {
+                        const isSelected = personalPrac && personalPrac.studio === st;
+                        return (
+                          <button
+                            type="button"
+                            key={st}
+                            onClick={() => handleTogglePersonalPractice(selectedDate, period, st)}
+                            className={`flex-1 py-1 rounded-lg text-[10px] font-bold border transition-all ${
+                              isSelected
+                                ? 'bg-purple-600 text-white border-purple-700 shadow-xs'
+                                : 'bg-white text-gray-600 border-gray-200 hover:bg-purple-50'
+                            }`}
+                          >
+                            {isSelected ? `✓ ${st}` : st}
+                          </button>
+                        );
+                      })}
+                      {personalPrac && (
                         <button
                           type="button"
-                          key={st}
-                          onClick={() => handleTogglePersonalPractice(selectedDate, period, st)}
-                          className={`flex-1 py-1 rounded-lg text-[10px] font-bold border transition-all ${
-                            isSelected
-                              ? 'bg-purple-600 text-white border-purple-700 shadow-xs'
-                              : 'bg-white text-gray-600 border-gray-200 hover:bg-purple-50'
-                          }`}
+                          onClick={() => handleTogglePersonalPractice(selectedDate, period, personalPrac.studio)}
+                          className="px-2 py-1 rounded-lg text-[10px] font-bold bg-gray-100 text-gray-500 hover:bg-red-50 hover:text-red-600 border border-gray-200"
                         >
-                          {isSelected ? `✓ ${st}` : st}
+                          解除
                         </button>
-                      );
-                    })}
-                    {personalPrac && (
-                      <button
-                        type="button"
-                        onClick={() => handleTogglePersonalPractice(selectedDate, period, personalPrac.studio)}
-                        className="px-2 py-1 rounded-lg text-[10px] font-bold bg-gray-100 text-gray-500 hover:bg-red-50 hover:text-red-600 border border-gray-200"
-                      >
-                        解除
-                      </button>
-                    )}
+                      )}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             );
           })}
@@ -1231,7 +1657,7 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
       {confirmDialog && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-3xl w-full max-w-sm p-6 shadow-2xl animate-in zoom-in-95 duration-150">
-            <div className="flex items-center gap-2 text-indigo-600 mb-3">
+            <div className={`flex items-center gap-2 mb-3 ${confirmDialog.isDanger ? 'text-rose-600' : 'text-indigo-600'}`}>
               <AlertTriangle size={22} className="shrink-0" />
               <h4 className="font-bold text-base text-gray-900">{confirmDialog.title}</h4>
             </div>
@@ -1318,9 +1744,11 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
                   </button>
                   <button
                     onClick={confirmDialog.onConfirm}
-                    className="flex-1 py-2.5 bg-indigo-600 text-white rounded-xl font-bold text-xs shadow-md hover:bg-indigo-700 transition-colors"
+                    className={`flex-1 py-2.5 text-white rounded-xl font-bold text-xs shadow-md transition-colors ${
+                      confirmDialog.isDanger ? 'bg-rose-600 hover:bg-rose-700' : 'bg-indigo-600 hover:bg-indigo-700'
+                    }`}
                   >
-                    実行する
+                    {confirmDialog.isDanger ? 'リセットする' : '実行する'}
                   </button>
                 </div>
               </div>
@@ -1331,19 +1759,25 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart })
     </div>
   );
 }
-
 // --- GroupsView ---
-function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onChangeWeekStart }) {
+function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 'sun', onChangeWeekStart, refreshKey = 0 }) {
   const [groups, setGroups] = useState([]);
   const [allGroupsInDb, setAllGroupsInDb] = useState([]);
   const [showCreate, setShowCreate] = useState(false);
   const [showJoin, setShowJoin] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupCategory, setNewGroupCategory] = useState(BAND_CATEGORIES[0]);
   const [joinCode, setJoinCode] = useState('');
   const [joinAsViewer, setJoinAsViewer] = useState(false);
   
   const [isEditingGroupName, setIsEditingGroupName] = useState(false);
   const [editingGroupName, setEditingGroupName] = useState('');
+
+  // 読み込み状態・エラー対策用ステート
+  const [isLoadingGroups, setIsLoadingGroups] = useState(false);
+  const [isLoadingDetails, setIsLoadingDetails] = useState(false);
+  const [groupsError, setGroupsError] = useState('');
+  const [detailsError, setDetailsError] = useState('');
 
   // グループ共有メモ用ステート
   const [groupMemo, setGroupMemo] = useState('');
@@ -1381,6 +1815,40 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
   const [hiddenBandKeys, setHiddenBandKeys] = useState([]);
   const [isManagingBandVisibility, setIsManagingBandVisibility] = useState(false);
 
+  // 自分のプロフィールに所属バンドを自動追加する共通処理（重複防止・削除可能）
+  const syncBandToUserProfile = async (bandName, bandCategory, groupId = null) => {
+    if (!db || !user?.id || !bandName) return;
+    try {
+      const userRef = doc(db, "users", user.id);
+      const userSnap = await getDoc(userRef);
+      const latestUserData = userSnap.exists() ? { id: userSnap.id, ...userSnap.data() } : user;
+      const currentBands = Array.isArray(latestUserData.bands) ? latestUserData.bands : [];
+      const cat = bandCategory || 'その他';
+      const trimmedName = bandName.trim();
+
+      const alreadyExists = currentBands.some(b =>
+        (groupId && b.groupId === groupId) ||
+        (b.name === trimmedName && (b.category || 'その他') === cat)
+      );
+      if (alreadyExists) return;
+
+      const newBandItem = {
+        id: 'band_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+        category: cat,
+        name: trimmedName,
+        ...(groupId ? { groupId } : {})
+      };
+      const updatedBands = [...currentBands, newBandItem];
+
+      await updateDoc(userRef, { bands: updatedBands });
+      const updatedUser = { ...latestUserData, bands: updatedBands };
+      if (setUser) setUser(updatedUser);
+      saveUserToLocalStorage(updatedUser);
+    } catch (err) {
+      console.warn("Profile band auto-sync error:", err);
+    }
+  };
+
   // グループ内・自分専用の「日曜始まり / 月曜始まり」切り替え保存
   const handleChangeGroupWeekStart = (mode) => {
     setGroupWeekStart(mode);
@@ -1395,16 +1863,61 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
     return list.find(p => p.date === dStr && p.period === period) || null;
   };
 
-  useEffect(() => {
-    if (!db) return;
-    const fetchGroups = async () => {
+  const fetchGroupsList = useCallback(async () => {
+    if (!db || !user?.id) return;
+    setIsLoadingGroups(true);
+    setGroupsError('');
+    try {
       const snapAll = await getDocs(collection(db, "groups"));
       const allG = snapAll.docs.map(d => ({ id: d.id, ...d.data() }));
       setAllGroupsInDb(allG);
       setGroups(allG.filter(g => Array.isArray(g.members) && g.members.includes(user.id)));
-    };
-    fetchGroups();
-  }, [user]);
+    } catch (err) {
+      console.warn("Fetch groups error:", err);
+      setGroupsError('グループ一覧の読み込みに失敗しました。再読み込みを押してください。');
+    } finally {
+      setIsLoadingGroups(false);
+    }
+  }, [user?.id]);
+
+  const fetchActiveGroupDetails = useCallback(async () => {
+    if (!activeGroup?.id || !db) return;
+    setIsLoadingDetails(true);
+    setDetailsError('');
+    try {
+      const [groupDocSnap, snapM, snapS, snapG] = await Promise.all([
+        getDoc(doc(db, "groups", activeGroup.id)),
+        getDocs(collection(db, "users")),
+        getDocs(collection(db, "schedules")),
+        getDocs(collection(db, "groups"))
+      ]);
+
+      const latestGroup = groupDocSnap.exists()
+        ? { id: groupDocSnap.id, ...groupDocSnap.data() }
+        : activeGroup;
+
+      setGroupMemo(latestGroup.memo || '');
+
+      const allU = snapM.docs.map(d => ({ id: d.id, ...d.data() }));
+      const memberIds = latestGroup.members || [];
+      const viewerIds = latestGroup.viewers || [];
+      setGroupMembers(allU.filter(u => memberIds.includes(u.id) || viewerIds.includes(u.id) || u.username === 'Boss'));
+      setAllSchedules(snapS.docs.map(d => ({ id: d.id, ...d.data() })));
+
+      const allG = snapG.docs.map(d => ({ id: d.id, ...d.data() }));
+      setAllGroupsInDb(allG);
+      setGroups(allG.filter(g => Array.isArray(g.members) && g.members.includes(user.id)));
+    } catch (err) {
+      console.warn("Fetch group details error:", err);
+      setDetailsError('グループデータの読み込みに失敗しました。再読み込みを押してください。');
+    } finally {
+      setIsLoadingDetails(false);
+    }
+  }, [activeGroup?.id, user?.id]);
+
+  useEffect(() => {
+    fetchGroupsList();
+  }, [fetchGroupsList, refreshKey]);
 
   useEffect(() => {
     setExcludedMemberIds([]);
@@ -1413,25 +1926,10 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
       const saved = localStorage.getItem(`wpb_bandsync_group_week_start_${user.id}_${activeGroup.id}`);
       setGroupWeekStart(saved || weekStart || 'sun');
     }
-    if (activeGroup && db) {
-      setGroupMemo(activeGroup.memo || '');
-      const fetchDetails = async () => {
-        const snapM = await getDocs(collection(db, "users"));
-        const allU = snapM.docs.map(d => ({ id: d.id, ...d.data() }));
-        const memberIds = activeGroup.members || [];
-        const viewerIds = activeGroup.viewers || [];
-        setGroupMembers(allU.filter(u => memberIds.includes(u.id) || viewerIds.includes(u.id) || u.username === 'Boss'));
-        
-        const snapS = await getDocs(collection(db, "schedules"));
-        const allS = snapS.docs.map(d => ({ id: d.id, ...d.data() }));
-        setAllSchedules(allS);
-
-        const snapG = await getDocs(collection(db, "groups"));
-        setAllGroupsInDb(snapG.docs.map(d => ({ id: d.id, ...d.data() })));
-      };
-      fetchDetails();
+    if (activeGroup?.id) {
+      fetchActiveGroupDetails();
     }
-  }, [activeGroup?.id, user]);
+  }, [activeGroup?.id, refreshKey]);
 
   // 指定したユーザーがそのグループの閲覧者かどうか判定
   const isViewerInGroup = (groupObj, targetUserId) => {
@@ -1503,8 +2001,10 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
   const handleCreateGroup = async () => {
     if (!newGroupName.trim()) return;
     try {
+      const trimmedName = newGroupName.trim();
       const newGroup = {
-        name: newGroupName.trim(),
+        name: trimmedName,
+        category: newGroupCategory,
         joinCode: generateJoinCode(),
         members: [user.id],
         viewers: [],
@@ -1517,9 +2017,14 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
       const createdObj = { id: docRef.id, ...newGroup };
       setGroups([...groups, createdObj]);
       setAllGroupsInDb([...allGroupsInDb, createdObj]);
+
+      // 作成者のプロフィールに所属バンドを自動追加
+      await syncBandToUserProfile(trimmedName, newGroupCategory, docRef.id);
+
       setNewGroupName('');
+      setNewGroupCategory(BAND_CATEGORIES[0]);
       setShowCreate(false);
-    } catch(e) { alert("グループ作成エラー"); }
+    } catch(e) { alert("グループ作成エラー: " + e.message); }
   };
 
   const handleJoinGroup = async () => {
@@ -1548,6 +2053,11 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
           members: newMembers,
           viewers: newViewers
         });
+
+        // 参加者のプロフィールに所属バンドを自動追加（閲覧者でない場合）
+        if (!joinAsViewer) {
+          await syncBandToUserProfile(groupData.name, groupData.category || 'その他', groupDoc.id);
+        }
 
         const updatedGroupObj = { id: groupDoc.id, ...groupData, members: newMembers, viewers: newViewers };
         const existsIdx = groups.findIndex(g => g.id === groupDoc.id);
@@ -1604,6 +2114,7 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
 
       if (currentlyViewer) {
         setExcludedMemberIds(prev => prev.filter(id => id !== user.id));
+        await syncBandToUserProfile(activeGroup.name, activeGroup.category || 'その他', activeGroup.id);
       }
 
       const updatedGroup = { ...activeGroup, members: ensuredMembers, viewers: newViewers };
@@ -1757,7 +2268,6 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
       const okMembers = [];
       let bossNotice = null; 
       
-      // 管理者連絡のチェック
       groupMembers.forEach(m => {
         if (m.username === 'Boss') {
           const rule = getUserScheduleRule(m.id, date, p);
@@ -1769,7 +2279,6 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
         }
       });
 
-      // ONになっている対象メンバーの予定のみを集計
       targetMembers.forEach(m => {
         const rule = getUserScheduleRule(m.id, date, p);
         if (rule) {
@@ -2115,7 +2624,6 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
   };
 
   if (activeGroup) {
-    // グループ作成者かどうか判定
     const isGroupCreator = activeGroup.createdBy
       ? activeGroup.createdBy === user.id
       : (Array.isArray(activeGroup.members) && activeGroup.members[0] === user.id) || user.username === 'Boss';
@@ -2150,7 +2658,6 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
         let icon = null;
 
         if (calendarViewMode === 'self') {
-          // 自分のみの予定表示モード
           const periods = getPeriodListForDate(d);
           let hasX = false;
           let hasTriangle = false;
@@ -2202,7 +2709,6 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
             </div>
           );
         } else {
-          // グループ全員（または選択メンバー）の表示モード
           const status = getDayStatus(d);
 
           if (hasPracticeOnDay) {
@@ -2226,7 +2732,7 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
         
         days.push(
           <div key={i} onClick={() => setSelectedDate(d)} className="p-1 cursor-pointer">
-            <div className={`h-13 rounded-xl flex flex-col items-center justify-center transition-all ${bgColor} ${selectedDate?.toDateString() === d.toDateString() ? 'ring-2 ring-indigo-500' : ''}`}>
+            <div className={`min-h-[52px] py-1 rounded-xl flex flex-col items-center justify-center transition-all ${bgColor} ${selectedDate?.toDateString() === d.toDateString() ? 'ring-2 ring-indigo-500' : ''}`}>
               <span className={`text-sm font-medium ${d.getDay()===0 ? 'text-red-500' : d.getDay()===6 ? 'text-blue-500' : 'text-gray-700'}`}>{i}</span>
               {icon}
             </div>
@@ -2266,7 +2772,10 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
 
           <div className="flex items-center justify-between mb-2 bg-white p-3 rounded-2xl shadow-sm border border-gray-100">
             <button onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1))} className="p-1 hover:bg-gray-100 rounded-lg"><ChevronLeft size={20} className="text-gray-600"/></button>
-            <h2 className="text-lg font-bold text-gray-800">{currentDate.getFullYear()}年 {currentDate.getMonth() + 1}月</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-lg font-bold text-gray-800">{currentDate.getFullYear()}年 {currentDate.getMonth() + 1}月</h2>
+              {isLoadingDetails && <RefreshCw size={14} className="animate-spin text-indigo-500" />}
+            </div>
             <button onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1))} className="p-1 hover:bg-gray-100 rounded-lg"><ChevronRight size={20} className="text-gray-600"/></button>
           </div>
 
@@ -2386,15 +2895,9 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
                             </div>
                           )}
                           <div className="flex items-center gap-2 flex-wrap">
-                            {myStatus === 'x' && (
-                              <span className="text-xs font-bold text-red-600">× 行けない（マイ予定）</span>
-                            )}
-                            {myStatus === 'triangle' && (
-                              <span className="text-xs font-bold text-amber-700">△ 微妙（マイ予定）</span>
-                            )}
-                            {myStatus === 'ok' && (
-                              <span className="text-xs font-bold text-blue-600">〇 臨時OK（マイ予定）</span>
-                            )}
+                            {myStatus === 'x' && <span className="text-xs font-bold text-red-600">× 行けない（マイ予定）</span>}
+                            {myStatus === 'triangle' && <span className="text-xs font-bold text-amber-700">△ 微妙（マイ予定）</span>}
+                            {myStatus === 'ok' && <span className="text-xs font-bold text-blue-600">〇 臨時OK（マイ予定）</span>}
                             {myStatus === 'free' && (
                               <span className="text-xs font-bold text-emerald-600 flex items-center gap-1">
                                 <Check size={14} /> 空いています
@@ -2492,7 +2995,6 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
                       </div>
                     </div>
 
-                    {/* バンド練習決定＆スタジオ選択（1st. / 2st. / その他） */}
                     <div className="pt-2 border-t border-gray-200/70 flex items-center justify-between gap-2">
                       <span className="text-[10px] font-bold text-indigo-900 shrink-0">
                         {bandPrac ? `練習決定済 (${bandPrac.studio}):` : '練習決定:'}
@@ -2826,7 +3328,6 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
                               </div>
                             )}
 
-                            {/* 空き日一覧からも直接練習決定・スタジオ選択が可能 */}
                             <div className="pt-1.5 border-t border-gray-200/70 flex items-center justify-between gap-2">
                               <span className="text-[10px] font-bold text-indigo-900 shrink-0">
                                 練習決定:
@@ -2956,7 +3457,6 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
               {(!m.parts || m.parts.length === 0) && <span className="text-[10px] text-gray-400">パート未設定</span>}
             </div>
 
-            {/* 所属バンド一覧 */}
             <div className="mt-2.5 pt-2 border-t border-gray-100">
               <p className="text-[10px] font-bold text-gray-400 mb-1.5">所属バンド</p>
               {m.bands && m.bands.length > 0 ? (
@@ -2978,7 +3478,6 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
               )}
             </div>
 
-            {/* 各メンバーのプロフィールの練習予定一覧（バンド練習＋個人練習） */}
             <div className="mt-2.5 pt-2 border-t border-gray-100">
               <p className="text-[10px] font-bold text-indigo-600 mb-1.5">
                 練習予定 ({memberUpcomingPractices.length}件)
@@ -3021,7 +3520,6 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
     const renderMemberList = () => {
       return (
         <div className="p-4 space-y-4">
-          {/* 通常メンバー一覧 */}
           <div className="space-y-3">
             <div className="bg-white p-3 rounded-xl shadow-sm border border-gray-100 flex items-center justify-between">
               <span className="font-bold text-gray-800 text-sm">バンドメンバー一覧 ({activePlayingMembers.length}人)</span>
@@ -3038,7 +3536,6 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
             )}
           </div>
 
-          {/* 閲覧者一覧 */}
           <div className="space-y-3 pt-2">
             <div className="bg-white p-3 rounded-xl shadow-sm border border-gray-100 flex items-center justify-between">
               <div className="flex items-center gap-1.5">
@@ -3063,6 +3560,19 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
 
     return (
       <div className="flex flex-col h-full bg-gray-50">
+        {detailsError && (
+          <div className="mx-4 mt-3 p-3 bg-red-50 border border-red-200 rounded-2xl flex items-center justify-between gap-2">
+            <span className="text-xs text-red-700 font-bold">{detailsError}</span>
+            <button
+              type="button"
+              onClick={fetchActiveGroupDetails}
+              className="px-3 py-1.5 bg-red-600 text-white rounded-xl text-xs font-bold shrink-0 flex items-center gap-1"
+            >
+              <RefreshCw size={12} /> 再読み込み
+            </button>
+          </div>
+        )}
+
         <div className="bg-white p-4 border-b shadow-sm space-y-3">
           <div className="flex items-center gap-3">
             <button onClick={() => setActiveGroup(null)} className="p-2 -ml-2 bg-gray-50 rounded-full hover:bg-gray-100"><ChevronLeft size={20} className="text-gray-700" /></button>
@@ -3092,7 +3602,6 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
                     </button>
                   </div>
 
-                  {/* 右上アクションボタン：自分の退出 ＆ 作成者のグループ削除 */}
                   <div className="flex items-center gap-1.5 shrink-0">
                     {user.username !== 'Boss' && (
                       <button
@@ -3121,7 +3630,12 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
                 </div>
               )}
 
-              <div className="flex items-center flex-wrap gap-2 mt-1">
+              <div className="flex items-center flex-wrap gap-1.5 mt-1">
+                {activeGroup.category && (
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${getBandCategoryBadgeStyle(activeGroup.category)}`}>
+                    {activeGroup.category}
+                  </span>
+                )}
                 <span className="text-xs text-gray-600 font-medium">
                   メンバー {activePlayingMembers.length}人
                   {viewerMembers.length > 0 && ` ・ 閲覧者 ${viewerMembers.length}人`}
@@ -3129,11 +3643,19 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
                 <span className="text-[10px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full">
                   コード: <strong className="font-mono tracking-widest">{activeGroup.joinCode}</strong>
                 </span>
+                <button
+                  type="button"
+                  onClick={fetchActiveGroupDetails}
+                  disabled={isLoadingDetails}
+                  className="text-[10px] text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full font-bold flex items-center gap-1 border border-indigo-100"
+                >
+                  <RefreshCw size={10} className={isLoadingDetails ? 'animate-spin' : ''} />
+                  <span>再読込</span>
+                </button>
               </div>
             </div>
           </div>
 
-          {/* グループに入った後でもいつでも「メンバー ⇄ 閲覧者」を切り替えられる専用バー */}
           {user.username !== 'Boss' && (
             <div className="bg-gray-50 p-2 rounded-2xl border border-gray-200 flex items-center justify-between gap-2">
               <div className="text-[11px] font-bold text-gray-700 pl-1">
@@ -3217,14 +3739,13 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
             <button onClick={() => setGroupViewTab('members')} className={`flex-1 py-1.5 px-2 text-xs font-medium rounded-lg whitespace-nowrap transition-colors ${groupViewTab === 'members' ? 'bg-white shadow text-blue-600' : 'text-gray-500 hover:text-gray-700'}`}>メンバー</button>
         </div>
 
-        {/* カレンダーと空き日一覧の両方で上部固定の「メンバー絞り込み＆所属バンドパネル」を表示 */}
         {(groupViewTab === 'calendar' || groupViewTab === 'list') && renderStickyBandPanel()}
 
         {groupViewTab === 'calendar' && <>{renderGroupCalendar()}{renderGroupDayDetail()}</>}
         {groupViewTab === 'list' && renderAvailableList()}
         {groupViewTab === 'members' && renderMemberList()}
 
-        {/* 1. バンドグループ削除の確認ポップアップ（ワンクッション） */}
+        {/* 1. バンドグループ削除の確認ポップアップ */}
         {showDeleteGroupModal && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
             <div className="bg-white rounded-3xl w-full max-w-xs p-6 shadow-2xl animate-in zoom-in-95 duration-150">
@@ -3260,7 +3781,7 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
           </div>
         )}
 
-        {/* 2. 自分自身がグループから退出する確認ポップアップ（ワンクッション） */}
+        {/* 2. 自分自身がグループから退出する確認ポップアップ */}
         {showLeaveGroupModal && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
             <div className="bg-white rounded-3xl w-full max-w-xs p-6 shadow-2xl animate-in zoom-in-95 duration-150">
@@ -3296,7 +3817,7 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
           </div>
         )}
 
-        {/* 3. 作成者がメンバーを退出させる確認ポップアップ（ワンクッション） */}
+        {/* 3. 作成者がメンバーを退出させる確認ポップアップ */}
         {memberToRemove && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
             <div className="bg-white rounded-3xl w-full max-w-xs p-6 shadow-2xl animate-in zoom-in-95 duration-150">
@@ -3379,18 +3900,65 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
 
   return (
     <div className="p-4 space-y-6">
+      {groupsError && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-2xl flex items-center justify-between gap-2">
+          <span className="text-xs text-red-700 font-bold">{groupsError}</span>
+          <button
+            type="button"
+            onClick={fetchGroupsList}
+            className="px-3 py-1.5 bg-red-600 text-white rounded-xl text-xs font-bold shrink-0 flex items-center gap-1"
+          >
+            <RefreshCw size={12} /> 再読み込み
+          </button>
+        </div>
+      )}
+
       <div className="flex gap-2">
         <button onClick={() => { setShowCreate(true); setShowJoin(false); }} className="flex-1 bg-indigo-600 text-white py-3 rounded-2xl font-bold text-sm shadow-sm hover:bg-indigo-700 transition-colors">＋ 新規作成</button>
         <button onClick={() => { setShowJoin(true); setShowCreate(false); }} className="flex-1 bg-white text-indigo-600 border border-indigo-200 py-3 rounded-2xl font-bold text-sm shadow-sm hover:bg-indigo-50 transition-colors">コードで参加</button>
       </div>
 
       {showCreate && (
-        <div className="bg-white p-4 rounded-2xl shadow-sm border border-indigo-100 animate-in fade-in zoom-in-95">
-          <h3 className="text-sm font-bold text-gray-800 mb-3">新しいグループを作成</h3>
-          <input type="text" placeholder="グループ名 (例: 夏フェスバンド)" className="w-full border border-gray-300 p-3 rounded-xl mb-3 text-sm focus:ring-2 focus:ring-indigo-500" value={newGroupName} onChange={e => setNewGroupName(e.target.value)} />
+        <div className="bg-white p-4 rounded-2xl shadow-sm border border-indigo-100 animate-in fade-in zoom-in-95 space-y-3">
+          <h3 className="text-sm font-bold text-gray-800">新しいグループを作成</h3>
+
+          <div>
+            <span className="block text-[11px] font-bold text-gray-700 mb-1.5">1. バンド種別を選択</span>
+            <div className="grid grid-cols-3 gap-1.5">
+              {BAND_CATEGORIES.map(cat => (
+                <button
+                  type="button"
+                  key={cat}
+                  onClick={() => setNewGroupCategory(cat)}
+                  className={`py-1.5 px-2 rounded-xl text-[11px] font-bold border transition-all ${
+                    newGroupCategory === cat
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                      : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <span className="block text-[11px] font-bold text-gray-700 mb-1.5">2. グループ名（バンド名）を入力</span>
+            <input
+              type="text"
+              placeholder={`${newGroupCategory}の名前 (例: 夏フェスバンド)`}
+              className="w-full border border-gray-300 p-3 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500"
+              value={newGroupName}
+              onChange={e => setNewGroupName(e.target.value)}
+            />
+            <p className="text-[10px] text-gray-500 mt-1">
+              ※作成・参加したメンバーのプロフィール「所属バンド」に自動追加されます（マイページから削除も可能です）。
+            </p>
+          </div>
+
           <div className="flex gap-2">
-            <button onClick={handleCreateGroup} className="flex-1 bg-indigo-600 text-white py-2 rounded-xl text-sm font-medium">作成</button>
-            <button onClick={() => setShowCreate(false)} className="px-4 bg-gray-100 text-gray-600 py-2 rounded-xl text-sm font-medium">キャンセル</button>
+            <button onClick={handleCreateGroup} className="flex-1 bg-indigo-600 text-white py-2.5 rounded-xl text-sm font-bold shadow-sm">作成</button>
+            <button onClick={() => setShowCreate(false)} className="px-4 bg-gray-100 text-gray-600 py-2.5 rounded-xl text-sm font-medium">キャンセル</button>
           </div>
         </div>
       )}
@@ -3423,7 +3991,7 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
                   <Users size={13} className={!joinAsViewer ? 'text-indigo-600' : 'text-gray-400'} />
                   <span>メンバーとして参加</span>
                 </div>
-                <p className="text-[10px] opacity-80 mt-0.5">自分の予定をカレンダーに反映します</p>
+                <p className="text-[10px] opacity-80 mt-0.5">予定反映＆プロフィールに所属バンド自動追加</p>
               </button>
 
               <button
@@ -3456,9 +4024,34 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
       )}
 
       <div>
-        <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-3 px-1">参加中のグループ</h3>
+        <div className="flex items-center justify-between mb-3 px-1">
+          <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider">参加中のグループ</h3>
+          <button
+            type="button"
+            onClick={fetchGroupsList}
+            disabled={isLoadingGroups}
+            className="text-[11px] font-bold text-indigo-600 flex items-center gap-1 hover:underline"
+          >
+            <RefreshCw size={11} className={isLoadingGroups ? 'animate-spin' : ''} />
+            <span>{isLoadingGroups ? '読み込み中...' : '一覧を更新'}</span>
+          </button>
+        </div>
+
         {groups.length === 0 ? (
-          <div className="text-center py-10 bg-white rounded-2xl border border-dashed border-gray-200"><p className="text-gray-400 text-sm">グループに所属していません</p></div>
+          <div className="text-center py-10 bg-white rounded-2xl border border-dashed border-gray-200 space-y-2">
+            <p className="text-gray-400 text-sm">
+              {isLoadingGroups ? 'グループを読み込んでいます...' : 'グループに所属していません'}
+            </p>
+            {!isLoadingGroups && (
+              <button
+                type="button"
+                onClick={fetchGroupsList}
+                className="text-xs font-bold text-indigo-600 underline"
+              >
+                表示されない場合は再読み込み
+              </button>
+            )}
+          </div>
         ) : (
           <div className="space-y-3">
             {groups.map(group => {
@@ -3473,8 +4066,13 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
                   <div className="flex items-center gap-4 min-w-0">
                     <div className="w-12 h-12 bg-indigo-50 rounded-full flex items-center justify-center text-indigo-600 font-bold text-xl shadow-inner shrink-0">{group.name.substring(0, 1)}</div>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <h4 className="font-bold text-gray-900 truncate">{group.name}</h4>
+                        {group.category && (
+                          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md border ${getBandCategoryBadgeStyle(group.category)}`}>
+                            {group.category}
+                          </span>
+                        )}
                         {isViewer ? (
                           <span className="text-[10px] bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full font-bold flex items-center gap-0.5">
                             <Eye size={10} /> 閲覧者モード
@@ -3507,7 +4105,7 @@ function GroupsView({ user, activeGroup, setActiveGroup, weekStart = 'sun', onCh
 }
 
 // --- ProfileView ---
-function ProfileView({ user, setUser, setShowTutorial, handleLogout }) {
+function ProfileView({ user, setUser, setShowTutorial, handleLogout, refreshKey = 0, onGlobalRefresh }) {
   const [isEditingName, setIsEditingName] = useState(false);
   const [newDisplayName, setNewDisplayName] = useState(user.displayName);
   const [nameError, setNameError] = useState('');
@@ -3531,36 +4129,42 @@ function ProfileView({ user, setUser, setShowTutorial, handleLogout }) {
   const [bandError, setBandError] = useState('');
   const [isUpdatingBands, setIsUpdatingBands] = useState(false);
 
-  // 参加中グループの練習予定取得用ステート
+  // 参加中グループの練習予定＆最新プロフィール取得用ステート
   const [myJoinedGroups, setMyJoinedGroups] = useState([]);
   const [showPastPractices, setShowPastPractices] = useState(false);
+  const [isLoadingProfileData, setIsLoadingProfileData] = useState(false);
+  const [profileLoadError, setProfileLoadError] = useState('');
 
   // 自身のアカウント削除確認モーダル用ステート
   const [showDeleteAccountModal, setShowDeleteAccountModal] = useState(false);
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
 
-  useEffect(() => {
-    if (!db || !user) return;
-    const fetchMyGroups = async () => {
-      const q = query(collection(db, "groups"), where("members", "array-contains", user.id));
-      const snap = await getDocs(q);
-      setMyJoinedGroups(snap.docs.map(d => ({ id: d.id, ...d.data() })));
-    };
-    fetchMyGroups();
-  }, [user]);
-
-  const saveUserToLocalStorage = (updatedUser) => {
-    const storedAuth = localStorage.getItem('wpb_bandsync_auth');
-    if (storedAuth) {
-      try {
-        const parsed = JSON.parse(storedAuth);
-        parsed.userData = updatedUser;
-        localStorage.setItem('wpb_bandsync_auth', JSON.stringify(parsed));
-      } catch (e) {
-        console.warn("Storage update error", e);
+  const fetchLatestProfileAndGroups = useCallback(async () => {
+    if (!db || !user?.id) return;
+    setIsLoadingProfileData(true);
+    setProfileLoadError('');
+    try {
+      const [userSnap, groupSnap] = await Promise.all([
+        getDoc(doc(db, "users", user.id)),
+        getDocs(query(collection(db, "groups"), where("members", "array-contains", user.id)))
+      ]);
+      if (userSnap.exists()) {
+        const latestUser = { id: userSnap.id, ...userSnap.data() };
+        setUser(latestUser);
+        saveUserToLocalStorage(latestUser);
       }
+      setMyJoinedGroups(groupSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+    } catch (err) {
+      console.warn("Profile sync error:", err);
+      setProfileLoadError('プロフィールや所属バンドの読み込みに失敗しました。再読み込みを押してください。');
+    } finally {
+      setIsLoadingProfileData(false);
     }
-  };
+  }, [user?.id, setUser]);
+
+  useEffect(() => {
+    fetchLatestProfileAndGroups();
+  }, [fetchLatestProfileAndGroups, refreshKey]);
 
   const handleDeletePersonalPracticeFromProfile = async (dateStr, periodStr) => {
     try {
@@ -3750,6 +4354,19 @@ function ProfileView({ user, setUser, setShowTutorial, handleLogout }) {
 
   return (
     <div className="p-4 space-y-4">
+      {profileLoadError && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-2xl flex items-center justify-between gap-2">
+          <span className="text-xs text-red-700 font-bold">{profileLoadError}</span>
+          <button
+            type="button"
+            onClick={fetchLatestProfileAndGroups}
+            className="px-3 py-1.5 bg-red-600 text-white rounded-xl text-xs font-bold shrink-0 flex items-center gap-1"
+          >
+            <RefreshCw size={12} /> 再読み込み
+          </button>
+        </div>
+      )}
+
       <div className="bg-white p-6 rounded-3xl shadow-sm border border-gray-100 text-center relative overflow-hidden">
         <div className="absolute top-0 left-0 w-full h-24 bg-gradient-to-r from-indigo-500 to-purple-500 opacity-10"></div>
         <div className="w-24 h-24 bg-white border-4 border-white shadow-lg rounded-full flex items-center justify-center text-indigo-600 font-bold text-4xl mx-auto mb-4 relative z-10">{user.displayName.substring(0, 1)}</div>
@@ -3836,20 +4453,31 @@ function ProfileView({ user, setUser, setShowTutorial, handleLogout }) {
 
       {/* プロフィール内：練習予定一覧（バンド練習 ＋ 個人練習） */}
       <div className="bg-white p-5 rounded-3xl shadow-sm border border-indigo-100 space-y-3">
-        <div className="flex items-center justify-between border-b border-gray-100 pb-2.5">
+        <div className="flex items-center justify-between border-b border-gray-100 pb-2.5 gap-2">
           <div className="flex items-center gap-2">
             <CalendarIcon size={18} className="text-indigo-600" />
             <h3 className="font-bold text-gray-800 text-sm">
               練習予定一覧 ({displayedPractices.length}件)
             </h3>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowPastPractices(!showPastPractices)}
-            className="text-[10px] font-bold text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-xl hover:bg-indigo-100 transition-colors"
-          >
-            {showPastPractices ? '今日以降のみ表示' : '過去の予定も表示'}
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={fetchLatestProfileAndGroups}
+              disabled={isLoadingProfileData}
+              className="p-1.5 text-indigo-600 bg-indigo-50 rounded-xl hover:bg-indigo-100"
+              title="練習予定を再読み込み"
+            >
+              <RefreshCw size={12} className={isLoadingProfileData ? 'animate-spin' : ''} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPastPractices(!showPastPractices)}
+              className="text-[10px] font-bold text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-xl hover:bg-indigo-100 transition-colors"
+            >
+              {showPastPractices ? '今日以降のみ表示' : '過去の予定も表示'}
+            </button>
+          </div>
         </div>
 
         {displayedPractices.length === 0 ? (
@@ -4027,7 +4655,18 @@ function ProfileView({ user, setUser, setShowTutorial, handleLogout }) {
             <Users size={18} className="text-indigo-600" />
             <h3 className="font-bold text-gray-800 text-sm">所属バンド ({userBands.length})</h3>
           </div>
-          <span className="text-[10px] text-gray-400">グループメンバーに公開されます</span>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] text-gray-400">グループメンバーに公開</span>
+            <button
+              type="button"
+              onClick={fetchLatestProfileAndGroups}
+              disabled={isLoadingProfileData}
+              className="p-1 text-indigo-600 bg-indigo-50 rounded-lg hover:bg-indigo-100"
+              title="所属バンドを再読み込み"
+            >
+              <RefreshCw size={12} className={isLoadingProfileData ? 'animate-spin' : ''} />
+            </button>
+          </div>
         </div>
 
         {userBands.length === 0 ? (
@@ -4112,6 +4751,19 @@ function ProfileView({ user, setUser, setShowTutorial, handleLogout }) {
             <span className="font-medium text-sm">アカウント設定</span>
          </div>
          
+         {onGlobalRefresh && (
+           <div
+             className="p-4 border-b border-gray-50 flex items-center justify-between cursor-pointer hover:bg-gray-50 transition-colors"
+             onClick={onGlobalRefresh}
+           >
+             <div className="flex items-center gap-2">
+               <RefreshCw size={16} className="text-indigo-500" />
+               <span className="font-medium text-sm text-gray-700">アプリ全体の最新データを再読み込み</span>
+             </div>
+             <ChevronRight size={16} className="text-gray-400" />
+           </div>
+         )}
+
          <div 
            className="p-4 border-b border-gray-50 flex items-center justify-between cursor-pointer hover:bg-gray-50 transition-colors"
            onClick={() => setShowTutorial(true)}
@@ -4142,7 +4794,7 @@ function ProfileView({ user, setUser, setShowTutorial, handleLogout }) {
          )}
       </div>
 
-      {/* 自分自身のアカウント削除確認モーダル（ワンクッション） */}
+      {/* 自分自身のアカウント削除確認モーダル */}
       {showDeleteAccountModal && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-3xl w-full max-w-xs p-6 shadow-2xl animate-in zoom-in-95 duration-150">
@@ -4182,10 +4834,12 @@ function ProfileView({ user, setUser, setShowTutorial, handleLogout }) {
 }
 
 // --- AdminView ---
-function AdminView() {
+function AdminView({ refreshKey = 0 }) {
   const [users, setUsers] = useState([]);
   const [groups, setGroups] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [isLoadingAdmin, setIsLoadingAdmin] = useState(false);
+  const [adminLoadError, setAdminLoadError] = useState('');
 
   // 名簿一覧・バンド一覧の折りたたみ用ステート
   const [isUserListOpen, setIsUserListOpen] = useState(true);
@@ -4195,16 +4849,28 @@ function AdminView() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  useEffect(() => {
+  const fetchAdminData = useCallback(async () => {
     if (!db) return;
-    const fetchData = async () => {
-       const snapU = await getDocs(collection(db, "users"));
-       setUsers(snapU.docs.map(d => ({ id: d.id, ...d.data() })));
-       const snapG = await getDocs(collection(db, "groups"));
-       setGroups(snapG.docs.map(d => ({ id: d.id, ...d.data() })));
-    };
-    fetchData();
+    setIsLoadingAdmin(true);
+    setAdminLoadError('');
+    try {
+      const [snapU, snapG] = await Promise.all([
+        getDocs(collection(db, "users")),
+        getDocs(collection(db, "groups"))
+      ]);
+      setUsers(snapU.docs.map(d => ({ id: d.id, ...d.data() })));
+      setGroups(snapG.docs.map(d => ({ id: d.id, ...d.data() })));
+    } catch (err) {
+      console.warn("Admin fetch error:", err);
+      setAdminLoadError('管理データの読み込みに失敗しました。再読み込みを押してください。');
+    } finally {
+      setIsLoadingAdmin(false);
+    }
   }, []);
+
+  useEffect(() => {
+    fetchAdminData();
+  }, [fetchAdminData, refreshKey]);
 
   const handleConfirmAdminDelete = async () => {
     if (!deleteTarget || isDeleting) return;
@@ -4243,12 +4909,10 @@ function AdminView() {
     }
   };
 
-  // ユーザーが参加しているバンドグループ一覧を取得
   const getUserJoinedGroups = (userId) => {
     return groups.filter(g => Array.isArray(g.members) && g.members.includes(userId));
   };
 
-  // グループに参加しているメンバー一覧を取得（Bossを除く）
   const getGroupMemberUsers = (group) => {
     if (!Array.isArray(group.members)) return [];
     return users.filter(u => group.members.includes(u.id) && u.username !== 'Boss');
@@ -4279,12 +4943,36 @@ function AdminView() {
 
   return (
     <div className="p-4 space-y-5">
-      <div className="bg-red-50 border border-red-200 p-4 rounded-2xl flex items-start gap-3">
-        <Shield className="text-red-500 shrink-0 mt-0.5" size={24} />
-        <div>
-          <h2 className="text-red-800 font-bold">管理者ダッシュボード</h2>
-          <p className="text-xs text-red-600 mt-0.5">各見出しをタップして「名簿一覧」「バンド一覧」を折りたたむことができます</p>
+      {adminLoadError && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-2xl flex items-center justify-between gap-2">
+          <span className="text-xs text-red-700 font-bold">{adminLoadError}</span>
+          <button
+            type="button"
+            onClick={fetchAdminData}
+            className="px-3 py-1.5 bg-red-600 text-white rounded-xl text-xs font-bold shrink-0 flex items-center gap-1"
+          >
+            <RefreshCw size={12} /> 再読み込み
+          </button>
         </div>
+      )}
+
+      <div className="bg-red-50 border border-red-200 p-4 rounded-2xl flex items-center justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <Shield className="text-red-500 shrink-0 mt-0.5" size={24} />
+          <div>
+            <h2 className="text-red-800 font-bold">管理者ダッシュボード</h2>
+            <p className="text-xs text-red-600 mt-0.5">各見出しをタップして「名簿一覧」「バンド一覧」を折りたたむことができます</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={fetchAdminData}
+          disabled={isLoadingAdmin}
+          className="px-2.5 py-1.5 bg-white text-red-700 border border-red-200 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0"
+        >
+          <RefreshCw size={12} className={isLoadingAdmin ? 'animate-spin' : ''} />
+          <span>更新</span>
+        </button>
       </div>
 
       {/* 検索フィルタ */}
@@ -4356,7 +5044,6 @@ function AdminView() {
                     )}
                   </div>
 
-                  {/* ログインID ＆ パスワード表示ボックス */}
                   <div className="grid grid-cols-2 gap-2 bg-gray-50 p-2.5 rounded-xl border border-gray-200 text-xs">
                     <div>
                       <span className="block text-[10px] text-gray-400 font-bold">ログインID</span>
@@ -4368,7 +5055,6 @@ function AdminView() {
                     </div>
                   </div>
 
-                  {/* 参加しているバンドグループ一覧（グループ機能） */}
                   <div className="pt-1">
                     <span className="block text-[10px] font-bold text-gray-500 mb-1.5">
                       参加中のバンドグループ ({joinedGroups.length})
@@ -4399,7 +5085,6 @@ function AdminView() {
                     )}
                   </div>
 
-                  {/* マイページで登録している所属バンド一覧 */}
                   {profileBands.length > 0 && (
                     <div className="pt-2 border-t border-gray-100">
                       <span className="block text-[10px] font-bold text-gray-400 mb-1.5">
@@ -4421,7 +5106,6 @@ function AdminView() {
                     </div>
                   )}
 
-                  {/* 練習予定（バンド練習・個人練習） */}
                   {userPractices.length > 0 && (
                     <div className="pt-2 border-t border-gray-100">
                       <span className="block text-[10px] font-bold text-indigo-600 mb-1.5">
@@ -4480,7 +5164,14 @@ function AdminView() {
                 <div key={g.id} className="bg-white p-4 rounded-2xl border border-gray-200 space-y-2.5 shadow-xs">
                   <div className="flex justify-between items-start">
                     <div>
-                      <p className="font-bold text-sm text-gray-900">{g.name}</p>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <p className="font-bold text-sm text-gray-900">{g.name}</p>
+                        {g.category && (
+                          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${getBandCategoryBadgeStyle(g.category)}`}>
+                            {g.category}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[11px] text-gray-500 mt-0.5">
                         参加コード: <strong className="font-mono text-gray-800">{g.joinCode}</strong> ・ メンバー {playingMembers.length}人
                         {viewingMembers.length > 0 && ` ・ 閲覧者 ${viewingMembers.length}人`}
@@ -4496,7 +5187,6 @@ function AdminView() {
                     </button>
                   </div>
 
-                  {/* グループ所属メンバーの名前一覧 */}
                   <div className="bg-gray-50 p-2.5 rounded-xl border border-gray-100 space-y-2">
                     <div>
                       <span className="block text-[10px] font-bold text-gray-400 mb-1">メンバー ({playingMembers.length}人)</span>
@@ -4564,7 +5254,7 @@ function AdminView() {
         )}
       </div>
 
-      {/* Boss用：ユーザー／グループ削除の確認ポップアップ（ワンクッション） */}
+      {/* Boss用：ユーザー／グループ削除の確認ポップアップ */}
       {deleteTarget && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-3xl w-full max-w-xs p-6 shadow-2xl animate-in zoom-in-95 duration-150">
