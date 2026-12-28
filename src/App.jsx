@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { initializeApp } from "firebase/app";
 import { 
   getFirestore, collection, addDoc, getDocs, doc, getDoc, updateDoc, 
-  deleteDoc, query, where
+  deleteDoc, query, where, documentId
 } from "firebase/firestore";
 import { 
   Calendar as CalendarIcon, Users, User, Settings, Check, 
@@ -132,6 +132,54 @@ const saveUserToLocalStorage = (updatedUser) => {
       console.warn("Storage update error", e);
     }
   }
+};
+
+// 画面を待たせずに表示するためのローカルキャッシュ読み書き
+const readCache = (key) => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+};
+
+const writeCache = (key, value) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (e) {
+    console.warn("Cache write error:", e);
+  }
+};
+
+// Firestoreの「in」検索用に配列を10件ずつ分割する（旧SDKでも動く安全な上限）
+const chunkArray = (arr, size = 10) => {
+  const chunks = [];
+  for (let i = 0; i < arr.length; i += size) {
+    chunks.push(arr.slice(i, i + size));
+  }
+  return chunks;
+};
+
+// BossアカウントのIDを一度だけ取得してメモリ・キャッシュに保持
+let cachedBossId = null;
+const getBossUserId = async (forceRefresh = false) => {
+  if (!db) return null;
+  if (!forceRefresh && cachedBossId) return cachedBossId;
+  if (!forceRefresh) {
+    const saved = readCache('wpb_cache_boss_id');
+    if (saved) {
+      cachedBossId = saved;
+      return saved;
+    }
+  }
+  const bossSnap = await getDocs(query(collection(db, "users"), where("username", "==", "Boss")));
+  if (!bossSnap.empty) {
+    cachedBossId = bossSnap.docs[0].id;
+    writeCache('wpb_cache_boss_id', cachedBossId);
+    return cachedBossId;
+  }
+  return null;
 };
 
 // 特定のユーザーの「バンド練習」＋「個人練習」をすべて集約して日時順に並べる関数
@@ -328,22 +376,23 @@ export default function App() {
     localStorage.setItem('wpb_bandsync_week_start', mode);
   };
 
-  // 最新のユーザー情報と全ビューのデータを再取得する更新処理
+  // 最新のユーザー情報と全ビューのデータを並列で再取得する更新処理
   const handleGlobalRefresh = useCallback(async () => {
     if (!db || !user || isGlobalRefreshing) return;
     setIsGlobalRefreshing(true);
     try {
-      const userSnap = await getDoc(doc(db, "users", user.id));
+      const tasks = [getDoc(doc(db, "users", user.id))];
+      if (activeGroup?.id) {
+        tasks.push(getDoc(doc(db, "groups", activeGroup.id)));
+      }
+      const [userSnap, groupSnap] = await Promise.all(tasks);
       if (userSnap.exists()) {
         const latestUser = { id: userSnap.id, ...userSnap.data() };
         setUser(latestUser);
         saveUserToLocalStorage(latestUser);
       }
-      if (activeGroup) {
-        const groupSnap = await getDoc(doc(db, "groups", activeGroup.id));
-        if (groupSnap.exists()) {
-          setActiveGroup({ id: groupSnap.id, ...groupSnap.data() });
-        }
+      if (groupSnap && groupSnap.exists()) {
+        setActiveGroup({ id: groupSnap.id, ...groupSnap.data() });
       }
       setRefreshKey(prev => prev + 1);
       setGlobalNotice('最新データに更新しました');
@@ -462,6 +511,13 @@ export default function App() {
     setActiveGroup(null);
     setAuthForm({ username: '', password: '', confirmPassword: '', displayName: '', year: defaultYearOption, parts: [] });
     localStorage.removeItem('wpb_bandsync_auth');
+    try {
+      Object.keys(localStorage).forEach(k => {
+        if (k.startsWith('wpb_cache_')) localStorage.removeItem(k);
+      });
+    } catch (e) {
+      console.warn("Cache clear error:", e);
+    }
   };
 
   const togglePart = (part) => {
@@ -618,11 +674,13 @@ export default function App() {
 }
 // --- MyScheduleView ---
 function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart, refreshKey = 0 }) {
+  const cacheKey = `wpb_cache_my_schedules_${user.id}`;
   const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState(null);
-  const [mySchedules, setMySchedules] = useState([]);
-  const [bossSchedules, setBossSchedules] = useState([]);
-  const [myGroups, setMyGroups] = useState([]);
+  const [mySchedules, setMySchedules] = useState(() => readCache(cacheKey)?.mySchedules || []);
+  const [bossSchedules, setBossSchedules] = useState(() => readCache(cacheKey)?.bossSchedules || []);
+  const [myGroups, setMyGroups] = useState(() => readCache(cacheKey)?.myGroups || []);
+  const [loadedUserId, setLoadedUserId] = useState(null);
   
   const [inputStatus, setInputStatus] = useState('x'); 
   const [isResetMode, setIsResetMode] = useState(false);
@@ -639,32 +697,53 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart, r
     setIsLoadingData(true);
     setLoadError('');
     try {
-      const q = query(collection(db, "schedules"), where("userId", "==", user.id));
-      const snap = await getDocs(q);
-      setMySchedules(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      const [snap, groupSnap, bossId] = await Promise.all([
+        getDocs(query(collection(db, "schedules"), where("userId", "==", user.id))),
+        getDocs(query(collection(db, "groups"), where("members", "array-contains", user.id))),
+        user.username === 'Boss' ? Promise.resolve(user.id) : getBossUserId()
+      ]);
 
-      const groupQ = query(collection(db, "groups"), where("members", "array-contains", user.id));
-      const groupSnap = await getDocs(groupQ);
-      setMyGroups(groupSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+      const latestMySchedules = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const latestMyGroups = groupSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      let latestBossSchedules = [];
 
-      const usersSnap = await getDocs(query(collection(db, "users"), where("username", "==", "Boss")));
-      if (!usersSnap.empty) {
-        const bossId = usersSnap.docs[0].id;
-        const bossQ = query(collection(db, "schedules"), where("userId", "==", bossId));
-        const bossSnap = await getDocs(bossQ);
-        setBossSchedules(bossSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+      if (bossId === user.id) {
+        latestBossSchedules = latestMySchedules;
+      } else if (bossId) {
+        const bossSnap = await getDocs(query(collection(db, "schedules"), where("userId", "==", bossId)));
+        latestBossSchedules = bossSnap.docs.map(d => ({ id: d.id, ...d.data() }));
       }
+
+      setMySchedules(latestMySchedules);
+      setMyGroups(latestMyGroups);
+      setBossSchedules(latestBossSchedules);
+      setLoadedUserId(user.id);
+      writeCache(`wpb_cache_my_schedules_${user.id}`, {
+        mySchedules: latestMySchedules,
+        bossSchedules: latestBossSchedules,
+        myGroups: latestMyGroups
+      });
     } catch (err) {
       console.warn("MySchedule fetch error:", err);
       setLoadError('予定データの読み込みに失敗しました。下のボタンから再読み込みしてください。');
     } finally {
       setIsLoadingData(false);
     }
-  }, [user?.id]);
+  }, [user?.id, user?.username]);
 
   useEffect(() => {
     fetchSchedulesAndGroups();
   }, [fetchSchedulesAndGroups, refreshKey]);
+
+  // 予定変更時にキャッシュも最新化
+  useEffect(() => {
+    if (!user?.id || loadedUserId !== user.id) return;
+    writeCache(`wpb_cache_my_schedules_${user.id}`, {
+      mySchedules,
+      bossSchedules,
+      myGroups
+    });
+  }, [loadedUserId, mySchedules, bossSchedules, myGroups, user?.id]);
 
   // 指定した日・時限の「個人練習」を取得
   const getPersonalPracticeForSlot = (date, period) => {
@@ -935,7 +1014,6 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart, r
           await updateDoc(doc(db, "schedules", r.id), { endDate: prevDayStr });
           updated = updated.map(item => item.id === r.id ? { ...item, endDate: prevDayStr } : item);
         } else {
-          // 前半を昨日までで終了し、後半を翌日から再開
           await updateDoc(doc(db, "schedules", r.id), { endDate: prevDayStr });
           updated = updated.map(item => item.id === r.id ? { ...item, endDate: prevDayStr } : item);
 
@@ -946,7 +1024,6 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart, r
         }
       }
     } else if (resetType === 'weekly') {
-      // この日以降の毎週〇曜日のルールを終了・削除
       const weeklyTargets = updated.filter(r =>
         r.period === period &&
         r.type === 'weekly' &&
@@ -956,7 +1033,6 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart, r
       for (const r of weeklyTargets) {
         await terminateFromDate(r);
       }
-      // この日以降で同じ曜日に設定されている個別予定（once）も削除
       const onceSameDow = updated.filter(r =>
         r.period === period &&
         r.type === 'once' &&
@@ -969,7 +1045,6 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart, r
         updated = updated.filter(item => item.id !== r.id);
       }
     } else if (resetType === 'monthly') {
-      // この日以降の毎月〇日のルールを終了・削除
       const monthlyTargets = updated.filter(r =>
         r.period === period &&
         r.type === 'monthly' &&
@@ -979,7 +1054,6 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart, r
       for (const r of monthlyTargets) {
         await terminateFromDate(r);
       }
-      // この日以降で同じ日にちに設定されている個別予定（once）も削除
       const onceSameDom = updated.filter(r =>
         r.period === period &&
         r.type === 'once' &&
@@ -992,7 +1066,6 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart, r
         updated = updated.filter(item => item.id !== r.id);
       }
     } else if (resetType === 'daily') {
-      // この日以降の毎日（すべての予定ルール）を終了・削除
       const allFutureTargets = updated.filter(r => {
         if (r.period !== period) return false;
         if (r.type === 'once') return Boolean(r.date && r.date >= dStr);
@@ -1014,9 +1087,7 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart, r
       setMySchedules(updatedSchedules);
 
       if (user.username === 'Boss') {
-        const bossQ = query(collection(db, "schedules"), where("userId", "==", user.id));
-        const bossSnap = await getDocs(bossQ);
-        setBossSchedules(bossSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+        setBossSchedules(updatedSchedules);
       }
     } catch (e) {
       alert("リセット処理でエラーが発生しました: " + e.message);
@@ -1032,27 +1103,31 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart, r
       ? ['1', '2', 'lunch', '3', '4', '5', '6']
       : getPeriodListForDate(selectedDate);
 
-    let updatedSchedules = [...mySchedules];
-    let hasError = false;
-    let errorMessage = "";
+    const results = await Promise.all(
+      targetPeriods.map(async (period) => {
+        try {
+          const periodOnly = mySchedules.filter(r => r.period === period);
+          const updatedSlice = await resetPeriodRules(periodOnly, selectedDate, period, resetType);
+          return { period, updatedSlice, error: null };
+        } catch (err) {
+          return { period, updatedSlice: null, error: err.message };
+        }
+      })
+    );
 
-    for (const period of targetPeriods) {
-      try {
-        updatedSchedules = await resetPeriodRules(updatedSchedules, selectedDate, period, resetType);
-      } catch (err) {
-        hasError = true;
-        errorMessage = err.message;
-      }
-    }
+    const periodSet = new Set(results.filter(r => !r.error).map(r => r.period));
+    const failed = results.find(r => r.error);
+    const mergedSchedules = [
+      ...mySchedules.filter(r => !periodSet.has(r.period)),
+      ...results.filter(r => !r.error).flatMap(r => r.updatedSlice)
+    ];
 
-    setMySchedules(updatedSchedules);
+    setMySchedules(mergedSchedules);
     if (user.username === 'Boss') {
-      const bossQ = query(collection(db, "schedules"), where("userId", "==", user.id));
-      const bossSnap = await getDocs(bossQ);
-      setBossSchedules(bossSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+      setBossSchedules(mergedSchedules);
     }
     setIsProcessing(false);
-    if (hasError) alert("一括リセットの一部でエラーが発生しました: " + errorMessage);
+    if (failed) alert("一括リセットの一部でエラーが発生しました: " + failed.error);
   };
 
   const toggleSchedule = async (date, period, type, newStatus, textVal = '', startDateVal = '', endDateVal = '') => {
@@ -1083,9 +1158,7 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart, r
       setMySchedules(updatedSchedules);
 
       if (user.username === 'Boss') {
-        const bossQ = query(collection(db, "schedules"), where("userId", "==", user.id));
-        const bossSnap = await getDocs(bossQ);
-        setBossSchedules(bossSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+        setBossSchedules(updatedSchedules);
       }
     } catch (e) {
       alert("更新エラー: " + e.message);
@@ -1112,37 +1185,42 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart, r
     });
 
     const mode = isAllAlreadyDisplayed ? 'remove' : 'set';
-    let updatedSchedules = [...mySchedules];
-    let hasError = false;
-    let errorMessage = "";
 
-    for (const period of periods) {
-      try {
-        updatedSchedules = await applyPeriodRuleChange(
-          updatedSchedules,
-          selectedDate,
-          period,
-          type,
-          inputStatus,
-          textVal,
-          startDateVal,
-          endDateVal,
-          mode
-        );
-      } catch (err) {
-        hasError = true;
-        errorMessage = err.message;
-      }
-    }
+    const results = await Promise.all(
+      periods.map(async (period) => {
+        try {
+          const periodOnly = mySchedules.filter(r => r.period === period);
+          const updatedSlice = await applyPeriodRuleChange(
+            periodOnly,
+            selectedDate,
+            period,
+            type,
+            inputStatus,
+            textVal,
+            startDateVal,
+            endDateVal,
+            mode
+          );
+          return { period, updatedSlice, error: null };
+        } catch (err) {
+          return { period, updatedSlice: null, error: err.message };
+        }
+      })
+    );
 
-    setMySchedules(updatedSchedules);
+    const periodSet = new Set(results.filter(r => !r.error).map(r => r.period));
+    const failed = results.find(r => r.error);
+    const mergedSchedules = [
+      ...mySchedules.filter(r => !periodSet.has(r.period)),
+      ...results.filter(r => !r.error).flatMap(r => r.updatedSlice)
+    ];
+
+    setMySchedules(mergedSchedules);
     if (user.username === 'Boss') {
-      const bossQ = query(collection(db, "schedules"), where("userId", "==", user.id));
-      const bossSnap = await getDocs(bossQ);
-      setBossSchedules(bossSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+      setBossSchedules(mergedSchedules);
     }
     setIsProcessing(false);
-    if (hasError) alert("一括更新の一部でエラーが発生しました: " + errorMessage);
+    if (failed) alert("一括更新の一部でエラーが発生しました: " + failed.error);
   };
 
   const getStatusLabel = (st) => {
@@ -1761,8 +1839,8 @@ function MyScheduleView({ user, setUser, weekStart = 'sun', onChangeWeekStart, r
 }
 // --- GroupsView ---
 function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 'sun', onChangeWeekStart, refreshKey = 0 }) {
-  const [groups, setGroups] = useState([]);
-  const [allGroupsInDb, setAllGroupsInDb] = useState([]);
+  const [groups, setGroups] = useState(() => readCache(`wpb_cache_groups_${user.id}`)?.joinedG || []);
+  const [allGroupsInDb, setAllGroupsInDb] = useState(() => readCache(`wpb_cache_groups_${user.id}`)?.allG || []);
   const [showCreate, setShowCreate] = useState(false);
   const [showJoin, setShowJoin] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
@@ -1815,6 +1893,15 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
   const [hiddenBandKeys, setHiddenBandKeys] = useState([]);
   const [isManagingBandVisibility, setIsManagingBandVisibility] = useState(false);
 
+  // グループ一覧キャッシュを同時更新するヘルパー
+  const updateGroupsStateAndCache = (nextAllG, nextJoinedG = null) => {
+    const resolvedJoined = nextJoinedG ?? nextAllG.filter(g => Array.isArray(g.members) && g.members.includes(user.id));
+    setAllGroupsInDb(nextAllG);
+    setGroups(resolvedJoined);
+    writeCache(`wpb_cache_groups_${user.id}`, { allG: nextAllG, joinedG: resolvedJoined });
+    writeCache(`wpb_cache_profile_groups_${user.id}`, resolvedJoined);
+  };
+
   // 自分のプロフィールに所属バンドを自動追加する共通処理（重複防止・削除可能）
   const syncBandToUserProfile = async (bandName, bandCategory, groupId = null) => {
     if (!db || !user?.id || !bandName) return;
@@ -1844,6 +1931,7 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
       const updatedUser = { ...latestUserData, bands: updatedBands };
       if (setUser) setUser(updatedUser);
       saveUserToLocalStorage(updatedUser);
+      setGroupMembers(prev => prev.map(m => m.id === user.id ? { ...m, bands: updatedBands } : m));
     } catch (err) {
       console.warn("Profile band auto-sync error:", err);
     }
@@ -1870,8 +1958,7 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
     try {
       const snapAll = await getDocs(collection(db, "groups"));
       const allG = snapAll.docs.map(d => ({ id: d.id, ...d.data() }));
-      setAllGroupsInDb(allG);
-      setGroups(allG.filter(g => Array.isArray(g.members) && g.members.includes(user.id)));
+      updateGroupsStateAndCache(allG);
     } catch (err) {
       console.warn("Fetch groups error:", err);
       setGroupsError('グループ一覧の読み込みに失敗しました。再読み込みを押してください。');
@@ -1881,32 +1968,56 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
   }, [user?.id]);
 
   const fetchActiveGroupDetails = useCallback(async () => {
-    if (!activeGroup?.id || !db) return;
+    const targetGroupId = activeGroup?.id;
+    if (!targetGroupId || !db) return;
     setIsLoadingDetails(true);
     setDetailsError('');
     try {
-      const [groupDocSnap, snapM, snapS, snapG] = await Promise.all([
-        getDoc(doc(db, "groups", activeGroup.id)),
-        getDocs(collection(db, "users")),
-        getDocs(collection(db, "schedules")),
-        getDocs(collection(db, "groups"))
+      // 第1段階：グループ情報とBossのIDを並列取得（重複getDocを廃止）
+      const [snapG, bossId] = await Promise.all([
+        getDocs(collection(db, "groups")),
+        getBossUserId()
       ]);
 
-      const latestGroup = groupDocSnap.exists()
-        ? { id: groupDocSnap.id, ...groupDocSnap.data() }
-        : activeGroup;
-
-      setGroupMemo(latestGroup.memo || '');
-
-      const allU = snapM.docs.map(d => ({ id: d.id, ...d.data() }));
-      const memberIds = latestGroup.members || [];
-      const viewerIds = latestGroup.viewers || [];
-      setGroupMembers(allU.filter(u => memberIds.includes(u.id) || viewerIds.includes(u.id) || u.username === 'Boss'));
-      setAllSchedules(snapS.docs.map(d => ({ id: d.id, ...d.data() })));
-
       const allG = snapG.docs.map(d => ({ id: d.id, ...d.data() }));
-      setAllGroupsInDb(allG);
-      setGroups(allG.filter(g => Array.isArray(g.members) && g.members.includes(user.id)));
+      const latestGroup = allG.find(g => g.id === targetGroupId);
+      updateGroupsStateAndCache(allG);
+
+      if (latestGroup) {
+        setActiveGroup(prev => (prev && prev.id === targetGroupId ? latestGroup : prev));
+        setGroupMemo(latestGroup.memo || '');
+      }
+
+      const baseGroup = latestGroup || activeGroup;
+      const targetUserIds = Array.from(new Set([
+        ...(baseGroup.members || []),
+        ...(baseGroup.viewers || []),
+        ...(bossId ? [bossId] : [])
+      ])).filter(Boolean);
+
+      // 第2段階：対象メンバーのユーザー情報と予定だけを並列取得
+      let fetchedMembers = [];
+      let fetchedSchedules = [];
+      if (targetUserIds.length > 0) {
+        const idChunks = chunkArray(targetUserIds, 10);
+        const [memberSnaps, scheduleSnaps] = await Promise.all([
+          Promise.all(idChunks.map(ids => getDocs(query(collection(db, "users"), where(documentId(), "in", ids))))),
+          Promise.all(idChunks.map(ids => getDocs(query(collection(db, "schedules"), where("userId", "in", ids)))))
+        ]);
+
+        fetchedMembers = memberSnaps.flatMap(s => s.docs.map(d => ({ id: d.id, ...d.data() })));
+        fetchedSchedules = scheduleSnaps.flatMap(s => s.docs.map(d => ({ id: d.id, ...d.data() })));
+      }
+
+      setGroupMembers(fetchedMembers);
+      setAllSchedules(fetchedSchedules);
+
+      // 次回すぐ表示できるようキャッシュ保存（他人のパスワードは含めない）
+      writeCache(`wpb_cache_group_detail_${targetGroupId}`, {
+        members: fetchedMembers.map(({ password, ...rest }) => rest),
+        schedules: fetchedSchedules,
+        memo: baseGroup.memo || ''
+      });
     } catch (err) {
       console.warn("Fetch group details error:", err);
       setDetailsError('グループデータの読み込みに失敗しました。再読み込みを押してください。');
@@ -1919,17 +2030,34 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
     fetchGroupsList();
   }, [fetchGroupsList, refreshKey]);
 
+  // グループ切替時のみ表示状態を初期化＆キャッシュから即時復元
   useEffect(() => {
     setExcludedMemberIds([]);
     setCalendarViewMode('group');
+    setSelectedDate(null);
     if (activeGroup && user) {
       const saved = localStorage.getItem(`wpb_bandsync_group_week_start_${user.id}_${activeGroup.id}`);
       setGroupWeekStart(saved || weekStart || 'sun');
+
+      const cached = readCache(`wpb_cache_group_detail_${activeGroup.id}`);
+      if (cached) {
+        setGroupMembers(cached.members || []);
+        setAllSchedules(cached.schedules || []);
+        setGroupMemo(cached.memo ?? activeGroup.memo ?? '');
+      } else {
+        setGroupMembers([]);
+        setAllSchedules([]);
+        setGroupMemo(activeGroup.memo || '');
+      }
     }
+  }, [activeGroup?.id, user?.id]);
+
+  // グループ切替時と全体更新時に最新データをバックグラウンド取得
+  useEffect(() => {
     if (activeGroup?.id) {
       fetchActiveGroupDetails();
     }
-  }, [activeGroup?.id, refreshKey]);
+  }, [activeGroup?.id, refreshKey, fetchActiveGroupDetails]);
 
   // 指定したユーザーがそのグループの閲覧者かどうか判定
   const isViewerInGroup = (groupObj, targetUserId) => {
@@ -1945,9 +2073,14 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
     try {
       await updateDoc(doc(db, "groups", activeGroup.id), { memo: groupMemo });
       const updatedGroup = { ...activeGroup, memo: groupMemo };
+      const nextAllG = allGroupsInDb.map(g => g.id === activeGroup.id ? updatedGroup : g);
       setActiveGroup(updatedGroup);
-      setGroups(groups.map(g => g.id === activeGroup.id ? updatedGroup : g));
-      setAllGroupsInDb(allGroupsInDb.map(g => g.id === activeGroup.id ? updatedGroup : g));
+      updateGroupsStateAndCache(nextAllG);
+
+      const cachedDetail = readCache(`wpb_cache_group_detail_${activeGroup.id}`);
+      if (cachedDetail) {
+        writeCache(`wpb_cache_group_detail_${activeGroup.id}`, { ...cachedDetail, memo: groupMemo });
+      }
       setMemoSavedMessage('保存しました！');
       setTimeout(() => setMemoSavedMessage(''), 2500);
     } catch (e) {
@@ -1982,9 +2115,9 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
 
       await updateDoc(doc(db, "groups", activeGroup.id), { practices: updatedPractices });
       const updatedGroup = { ...activeGroup, practices: updatedPractices };
+      const nextAllG = allGroupsInDb.map(g => g.id === activeGroup.id ? updatedGroup : g);
       setActiveGroup(updatedGroup);
-      setGroups(groups.map(g => g.id === activeGroup.id ? updatedGroup : g));
-      setAllGroupsInDb(allGroupsInDb.map(g => g.id === activeGroup.id ? updatedGroup : g));
+      updateGroupsStateAndCache(nextAllG);
     } catch (e) {
       alert("練習予定の更新に失敗しました: " + e.message);
     } finally {
@@ -2015,8 +2148,8 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
       };
       const docRef = await addDoc(collection(db, "groups"), newGroup);
       const createdObj = { id: docRef.id, ...newGroup };
-      setGroups([...groups, createdObj]);
-      setAllGroupsInDb([...allGroupsInDb, createdObj]);
+      const nextAllG = [...allGroupsInDb, createdObj];
+      updateGroupsStateAndCache(nextAllG, [...groups, createdObj]);
 
       // 作成者のプロフィールに所属バンドを自動追加
       await syncBandToUserProfile(trimmedName, newGroupCategory, docRef.id);
@@ -2060,13 +2193,13 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
         }
 
         const updatedGroupObj = { id: groupDoc.id, ...groupData, members: newMembers, viewers: newViewers };
-        const existsIdx = groups.findIndex(g => g.id === groupDoc.id);
-        if (existsIdx >= 0) {
-          setGroups(groups.map(g => g.id === groupDoc.id ? updatedGroupObj : g));
-        } else {
-          setGroups([...groups, updatedGroupObj]);
-        }
-        setAllGroupsInDb(allGroupsInDb.map(g => g.id === groupDoc.id ? updatedGroupObj : g));
+        const nextAllG = allGroupsInDb.some(g => g.id === groupDoc.id)
+          ? allGroupsInDb.map(g => g.id === groupDoc.id ? updatedGroupObj : g)
+          : [...allGroupsInDb, updatedGroupObj];
+        const nextJoinedG = groups.some(g => g.id === groupDoc.id)
+          ? groups.map(g => g.id === groupDoc.id ? updatedGroupObj : g)
+          : [...groups, updatedGroupObj];
+        updateGroupsStateAndCache(nextAllG, nextJoinedG);
 
         setJoinCode('');
         setJoinAsViewer(false);
@@ -2081,9 +2214,9 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
       const trimmed = editingGroupName.trim();
       await updateDoc(doc(db, "groups", activeGroup.id), { name: trimmed });
       const updated = { ...activeGroup, name: trimmed };
+      const nextAllG = allGroupsInDb.map(g => g.id === activeGroup.id ? updated : g);
       setActiveGroup(updated);
-      setGroups(groups.map(g => g.id === activeGroup.id ? updated : g));
-      setAllGroupsInDb(allGroupsInDb.map(g => g.id === activeGroup.id ? updated : g));
+      updateGroupsStateAndCache(nextAllG);
       setIsEditingGroupName(false);
     } catch (e) {
       alert("グループ名の変更に失敗しました: " + e.message);
@@ -2118,9 +2251,9 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
       }
 
       const updatedGroup = { ...activeGroup, members: ensuredMembers, viewers: newViewers };
+      const nextAllG = allGroupsInDb.map(g => g.id === activeGroup.id ? updatedGroup : g);
       setActiveGroup(updatedGroup);
-      setGroups(groups.map(g => g.id === activeGroup.id ? updatedGroup : g));
-      setAllGroupsInDb(allGroupsInDb.map(g => g.id === activeGroup.id ? updatedGroup : g));
+      updateGroupsStateAndCache(nextAllG);
       setShowRoleSwitchModal(false);
     } catch (e) {
       alert("参加モードの切り替えに失敗しました: " + e.message);
@@ -2134,9 +2267,13 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
     if (!activeGroup || isDeletingGroup) return;
     setIsDeletingGroup(true);
     try {
-      await deleteDoc(doc(db, "groups", activeGroup.id));
-      setGroups(groups.filter(g => g.id !== activeGroup.id));
-      setAllGroupsInDb(allGroupsInDb.filter(g => g.id !== activeGroup.id));
+      const targetId = activeGroup.id;
+      await deleteDoc(doc(db, "groups", targetId));
+      const nextAllG = allGroupsInDb.filter(g => g.id !== targetId);
+      updateGroupsStateAndCache(nextAllG, groups.filter(g => g.id !== targetId));
+      try {
+        localStorage.removeItem(`wpb_cache_group_detail_${targetId}`);
+      } catch (e) {}
       setShowDeleteGroupModal(false);
       setActiveGroup(null);
     } catch (e) {
@@ -2157,8 +2294,8 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
         members: newMembers,
         viewers: newViewers
       });
-      setGroups(groups.filter(g => g.id !== activeGroup.id));
-      setAllGroupsInDb(allGroupsInDb.map(g => g.id === activeGroup.id ? { ...g, members: newMembers, viewers: newViewers } : g));
+      const nextAllG = allGroupsInDb.map(g => g.id === activeGroup.id ? { ...g, members: newMembers, viewers: newViewers } : g);
+      updateGroupsStateAndCache(nextAllG, groups.filter(g => g.id !== activeGroup.id));
       setShowLeaveGroupModal(false);
       setActiveGroup(null);
     } catch (e) {
@@ -2181,11 +2318,20 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
         viewers: newViewers
       });
       const updatedGroup = { ...activeGroup, members: newMembers, viewers: newViewers };
+      const nextAllG = allGroupsInDb.map(g => g.id === activeGroup.id ? updatedGroup : g);
+      const nextGroupMembers = groupMembers.filter(m => m.id !== targetId || m.username === 'Boss');
       setActiveGroup(updatedGroup);
-      setGroups(groups.map(g => g.id === activeGroup.id ? updatedGroup : g));
-      setAllGroupsInDb(allGroupsInDb.map(g => g.id === activeGroup.id ? updatedGroup : g));
-      setGroupMembers(groupMembers.filter(m => m.id !== targetId || m.username === 'Boss'));
+      updateGroupsStateAndCache(nextAllG);
+      setGroupMembers(nextGroupMembers);
       setExcludedMemberIds(prev => prev.filter(id => id !== targetId));
+
+      const cachedDetail = readCache(`wpb_cache_group_detail_${activeGroup.id}`);
+      if (cachedDetail) {
+        writeCache(`wpb_cache_group_detail_${activeGroup.id}`, {
+          ...cachedDetail,
+          members: nextGroupMembers.map(({ password, ...rest }) => rest)
+        });
+      }
       setMemberToRemove(null);
     } catch (e) {
       alert("メンバーの削除に失敗しました: " + e.message);
@@ -2194,8 +2340,20 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
     }
   };
 
+  // 空き日計算を高速化するための予定インデックス（userId × period）
+  const scheduleIndex = useMemo(() => {
+    const map = new Map();
+    for (const r of allSchedules) {
+      const key = `${r.userId}__${r.period}`;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(r);
+    }
+    return map;
+  }, [allSchedules]);
+
   const getUserScheduleRule = (userId, date, period) => {
-    const rules = allSchedules.filter(r => r.userId === userId && r.period === period);
+    const rules = scheduleIndex.get(`${userId}__${period}`);
+    if (!rules || rules.length === 0) return null;
     const dStr = getLocalYMD(date);
     
     const isValidRule = (r) => {
@@ -2420,7 +2578,9 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
               </div>
 
               {allPlayingMembers.length === 0 ? (
-                <p className="text-[11px] text-gray-400 text-center py-1">メンバーがいません</p>
+                <p className="text-[11px] text-gray-400 text-center py-1">
+                  {isLoadingDetails ? 'メンバーを読み込み中...' : 'メンバーがいません'}
+                </p>
               ) : (
                 <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-0.5">
                   {allPlayingMembers.map(m => {
@@ -2548,9 +2708,11 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
               <div className="max-h-28 overflow-y-auto pr-0.5">
                 {categoryFilteredBands.length === 0 ? (
                   <p className="text-[11px] text-gray-400 text-center py-2">
-                    {targetPlayingMembers.length === 0
-                      ? 'メンバーが全員OFFになっています'
-                      : `「${selectedBandCategoryFilter}」に登録されているバンドはありません`}
+                    {isLoadingDetails && allPlayingMembers.length === 0
+                      ? '所属バンドを読み込み中...'
+                      : targetPlayingMembers.length === 0
+                        ? 'メンバーが全員OFFになっています'
+                        : `「${selectedBandCategoryFilter}」に登録されているバンドはありません`}
                   </p>
                 ) : isManagingBandVisibility ? (
                   <div className="flex flex-wrap gap-1.5">
@@ -2857,7 +3019,7 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
             </div>
           ) : (
             <div className="space-y-2.5">
-              {status.detail.map((p) => {
+              {(isSelfMode ? getPeriodListForDate(selectedDate).map(period => ({ period, bossNotice: status.detail.find(d => d.period === period)?.bossNotice || null })) : status.detail).map((p) => {
                 const bandPrac = getBandPracticeForSlot(selectedDate, p.period);
 
                 if (isSelfMode) {
@@ -3046,7 +3208,13 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
       const actualMembersCount = targetPlayingMembers.length;
 
       if (activePlayingMembers.length === 0) {
-        return <div className="p-8 text-center text-gray-500">予定を反映するメンバーがいません（全員が閲覧者、またはメンバー0人です）。</div>;
+        return (
+          <div className="p-8 text-center text-gray-500">
+            {isLoadingDetails
+              ? 'メンバーと予定を読み込んでいます...'
+              : '予定を反映するメンバーがいません（全員が閲覧者、またはメンバー0人です）。'}
+          </div>
+        );
       }
 
       if (actualMembersCount === 0) {
@@ -3529,7 +3697,7 @@ function GroupsView({ user, setUser, activeGroup, setActiveGroup, weekStart = 's
             </div>
             {activePlayingMembers.length === 0 ? (
               <div className="p-6 text-center bg-white rounded-2xl border border-gray-100 text-xs text-gray-400">
-                メンバーがいません
+                {isLoadingDetails ? 'メンバーを読み込んでいます...' : 'メンバーがいません'}
               </div>
             ) : (
               activePlayingMembers.map(m => renderMemberCard(m, false))
@@ -4129,8 +4297,12 @@ function ProfileView({ user, setUser, setShowTutorial, handleLogout, refreshKey 
   const [bandError, setBandError] = useState('');
   const [isUpdatingBands, setIsUpdatingBands] = useState(false);
 
-  // 参加中グループの練習予定＆最新プロフィール取得用ステート
-  const [myJoinedGroups, setMyJoinedGroups] = useState([]);
+  // 参加中グループの練習予定＆最新プロフィール取得用ステート（キャッシュ即時復元）
+  const [myJoinedGroups, setMyJoinedGroups] = useState(() =>
+    readCache(`wpb_cache_profile_groups_${user.id}`) ||
+    readCache(`wpb_cache_groups_${user.id}`)?.joinedG ||
+    []
+  );
   const [showPastPractices, setShowPastPractices] = useState(false);
   const [isLoadingProfileData, setIsLoadingProfileData] = useState(false);
   const [profileLoadError, setProfileLoadError] = useState('');
@@ -4153,7 +4325,9 @@ function ProfileView({ user, setUser, setShowTutorial, handleLogout, refreshKey 
         setUser(latestUser);
         saveUserToLocalStorage(latestUser);
       }
-      setMyJoinedGroups(groupSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+      const joined = groupSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      setMyJoinedGroups(joined);
+      writeCache(`wpb_cache_profile_groups_${user.id}`, joined);
     } catch (err) {
       console.warn("Profile sync error:", err);
       setProfileLoadError('プロフィールや所属バンドの読み込みに失敗しました。再読み込みを押してください。');
@@ -4312,23 +4486,23 @@ function ProfileView({ user, setUser, setShowTutorial, handleLogout, refreshKey 
     if (isDeletingAccount) return;
     setIsDeletingAccount(true);
     try {
-      const schedQ = query(collection(db, "schedules"), where("userId", "==", user.id));
-      const schedSnap = await getDocs(schedQ);
-      for (const sDoc of schedSnap.docs) {
-        await deleteDoc(doc(db, "schedules", sDoc.id));
-      }
+      const [schedSnap, groupSnap] = await Promise.all([
+        getDocs(query(collection(db, "schedules"), where("userId", "==", user.id))),
+        getDocs(query(collection(db, "groups"), where("members", "array-contains", user.id)))
+      ]);
 
-      const groupQ = query(collection(db, "groups"), where("members", "array-contains", user.id));
-      const groupSnap = await getDocs(groupQ);
-      for (const gDoc of groupSnap.docs) {
-        const gData = gDoc.data();
-        const updatedMembers = (gData.members || []).filter(mId => mId !== user.id);
-        const updatedViewers = (gData.viewers || []).filter(mId => mId !== user.id);
-        await updateDoc(doc(db, "groups", gDoc.id), {
-          members: updatedMembers,
-          viewers: updatedViewers
-        });
-      }
+      await Promise.all([
+        ...schedSnap.docs.map(sDoc => deleteDoc(doc(db, "schedules", sDoc.id))),
+        ...groupSnap.docs.map(gDoc => {
+          const gData = gDoc.data();
+          const updatedMembers = (gData.members || []).filter(mId => mId !== user.id);
+          const updatedViewers = (gData.viewers || []).filter(mId => mId !== user.id);
+          return updateDoc(doc(db, "groups", gDoc.id), {
+            members: updatedMembers,
+            viewers: updatedViewers
+          });
+        })
+      ]);
 
       await deleteDoc(doc(db, "users", user.id));
 
@@ -4878,22 +5052,28 @@ function AdminView({ refreshKey = 0 }) {
     try {
       if (deleteTarget.type === 'user') {
         const targetUserId = deleteTarget.id;
-        const schedQ = query(collection(db, "schedules"), where("userId", "==", targetUserId));
-        const schedSnap = await getDocs(schedQ);
-        for (const sDoc of schedSnap.docs) {
-          await deleteDoc(doc(db, "schedules", sDoc.id));
-        }
-        const updatedGroups = [];
-        for (const g of groups) {
-          if (Array.isArray(g.members) && g.members.includes(targetUserId)) {
+        const schedSnap = await getDocs(query(collection(db, "schedules"), where("userId", "==", targetUserId)));
+        const targetGroups = groups.filter(g => Array.isArray(g.members) && g.members.includes(targetUserId));
+
+        await Promise.all([
+          ...schedSnap.docs.map(sDoc => deleteDoc(doc(db, "schedules", sDoc.id))),
+          ...targetGroups.map(g => {
             const newMembers = g.members.filter(mId => mId !== targetUserId);
             const newViewers = (g.viewers || []).filter(mId => mId !== targetUserId);
-            await updateDoc(doc(db, "groups", g.id), { members: newMembers, viewers: newViewers });
-            updatedGroups.push({ ...g, members: newMembers, viewers: newViewers });
-          } else {
-            updatedGroups.push(g);
+            return updateDoc(doc(db, "groups", g.id), { members: newMembers, viewers: newViewers });
+          })
+        ]);
+
+        const updatedGroups = groups.map(g => {
+          if (Array.isArray(g.members) && g.members.includes(targetUserId)) {
+            return {
+              ...g,
+              members: g.members.filter(mId => mId !== targetUserId),
+              viewers: (g.viewers || []).filter(mId => mId !== targetUserId)
+            };
           }
-        }
+          return g;
+        });
         setGroups(updatedGroups);
         await deleteDoc(doc(db, "users", targetUserId));
         setUsers(users.filter(u => u.id !== targetUserId));
